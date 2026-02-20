@@ -1,0 +1,37 @@
+[
+  {
+    "costume": "data/costumes/costume copy.json",
+    "patterns": [
+      {
+        "name": "data/patterns/led_pattern3.json",
+        "pause_len": 0
+      },
+      {
+        "name": "data/patterns/led_sequences.json",
+        "pause_len": "3"
+      },
+      {
+        "name": "",
+        "pause_len": 0
+      }
+    ]
+  },
+  {
+    "costume": "",
+    "patterns": [
+      {
+        "name": "",
+        "pause_len": 0
+      }
+    ]
+  },
+  {
+    "costume": "",
+    "patterns": [
+      {
+        "name": "",
+        "pause_len": 0
+      }
+    ]
+  }
+]

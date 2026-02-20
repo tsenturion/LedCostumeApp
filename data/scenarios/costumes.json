@@ -1,0 +1,91 @@
+[
+  {
+    "name": "head_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "body_front",
+    "port_number": "4",
+    "leds_count": 4,
+    "leds_positions": [
+      {
+        "x": 20,
+        "y": 30
+      },
+      {
+        "x": 40,
+        "y": 60
+      },
+      {
+        "x": 60,
+        "y": 90
+      },
+      {
+        "x": 80,
+        "y": 120
+      }
+    ]
+  },
+  {
+    "name": "left_hand_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_hand_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "left_leg_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_leg_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "head_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "body_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "left_hand_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_hand_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "left_leg_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_leg_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  }
+]

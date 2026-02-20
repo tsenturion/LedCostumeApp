@@ -1,0 +1,33 @@
+{
+  "id": "asdasi",
+  "music": {
+    "filename": "data/music/music.mp3"
+  },
+  "pattern": {
+    "seqs": [
+      {
+        "sequence": [
+          {
+            "start": 23436,
+            "end": 24436,
+            "color": "#e10e0e"
+          }
+        ],
+        "leds": [
+          "head_back_0",
+          "head_back_1",
+          "head_back_2",
+          "head_back_3",
+          "head_back_4",
+          "head_back_5",
+          "head_back_6",
+          "head_back_7",
+          "head_back_8",
+          "head_back_9"
+        ],
+        "id": 572738
+      }
+    ],
+    "currentTime": 0
+  }
+}

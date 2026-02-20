@@ -1,0 +1,122 @@
+[
+  {
+    "name": "head_front",
+    "port_number": "2",
+    "leds_count": 2,
+    "leds_positions": [
+      {
+        "x": 16.666666666666686,
+        "y": 16.666666666666657
+      },
+      {
+        "x": 33.333333333333314,
+        "y": 33.33333333333334
+      }
+    ]
+  },
+  {
+    "name": "body_front",
+    "port_number": "3",
+    "leds_count": 3,
+    "leds_positions": [
+      {
+        "x": 25,
+        "y": 37.5
+      },
+      {
+        "x": 50,
+        "y": 75
+      },
+      {
+        "x": 75,
+        "y": 112.5
+      }
+    ]
+  },
+  {
+    "name": "left_hand_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_hand_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "left_leg_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_leg_front",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "head_back",
+    "port_number": "2",
+    "leds_count": 2,
+    "leds_positions": [
+      {
+        "x": 11.80342587770292,
+        "y": 12.88414605302819
+      },
+      {
+        "x": 40.35801447294773,
+        "y": 34.954413596321274
+      }
+    ]
+  },
+  {
+    "name": "body_back",
+    "port_number": "4",
+    "leds_count": 4,
+    "leds_positions": [
+      {
+        "x": 20,
+        "y": 30
+      },
+      {
+        "x": 40,
+        "y": 60
+      },
+      {
+        "x": 60,
+        "y": 90
+      },
+      {
+        "x": 80,
+        "y": 120
+      }
+    ]
+  },
+  {
+    "name": "left_hand_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_hand_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "left_leg_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  },
+  {
+    "name": "right_leg_back",
+    "port_number": -1,
+    "leds_count": 0,
+    "leds_positions": []
+  }
+]
