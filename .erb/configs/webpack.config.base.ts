@@ -4,8 +4,33 @@
 
 import webpack from 'webpack';
 import TsconfigPathsPlugins from 'tsconfig-paths-webpack-plugin';
+import fs from 'fs';
+import path from 'path';
 import webpackPaths from './webpack.paths';
-import { dependencies as externals } from '../../release/app/package.json';
+
+const readDependenciesFromPackage = (packageJsonPath: string) => {
+  if (!fs.existsSync(packageJsonPath)) {
+    return {};
+  }
+
+  try {
+    const rawContent = fs.readFileSync(packageJsonPath, 'utf8');
+    const parsed = JSON.parse(rawContent);
+    return parsed?.dependencies || {};
+  } catch (_error) {
+    return {};
+  }
+};
+
+const appPackageJsonPath = path.resolve(
+  __dirname,
+  '../../release/app/package.json',
+);
+const rootPackageJsonPath = path.resolve(__dirname, '../../package.json');
+const appDependencies = readDependenciesFromPackage(appPackageJsonPath);
+const rootDependencies = readDependenciesFromPackage(rootPackageJsonPath);
+const hasAppPackageJson = fs.existsSync(appPackageJsonPath);
+const externals = hasAppPackageJson ? appDependencies : rootDependencies;
 
 const configuration: webpack.Configuration = {
   externals: [...Object.keys(externals || {})],

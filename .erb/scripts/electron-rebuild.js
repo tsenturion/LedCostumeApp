@@ -1,7 +1,22 @@
 import { execSync } from 'child_process';
 import fs from 'fs';
-import { dependencies } from '../../release/app/package.json';
 import webpackPaths from '../configs/webpack.paths';
+
+const readDependencies = () => {
+  const appPackagePath = `${webpackPaths.appPath}/package.json`;
+  if (!fs.existsSync(appPackagePath)) {
+    return {};
+  }
+
+  try {
+    const payload = JSON.parse(fs.readFileSync(appPackagePath, 'utf8'));
+    return payload?.dependencies || {};
+  } catch (_error) {
+    return {};
+  }
+};
+
+const dependencies = readDependencies();
 
 if (
   Object.keys(dependencies || {}).length > 0 &&
