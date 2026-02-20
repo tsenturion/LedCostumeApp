@@ -1,5 +1,5 @@
 /**
- * Webpack config for production electron main process
+ * Конфигурация webpack для основного процесса Electron в промышленной сборке
  */
 
 import path from 'path';
@@ -50,13 +50,11 @@ const configuration: webpack.Configuration = {
     }),
 
     /**
-     * Create global constants which can be configured at compile time.
+     * Создаем глобальные константы, которые задаются во время сборки.
      *
-     * Useful for allowing different behaviour between development builds and
-     * release builds
+     * Это позволяет различать поведение отладочной и релизной сборок.
      *
-     * NODE_ENV should be production so that modules do not perform certain
-     * development checks
+     * Для промышленной сборки задаем NODE_ENV='production'.
      */
     new webpack.EnvironmentPlugin({
       NODE_ENV: 'production',
@@ -70,9 +68,9 @@ const configuration: webpack.Configuration = {
   ],
 
   /**
-   * Disables webpack processing of __dirname and __filename.
-   * If you run the bundle in node.js it falls back to these values of node.js.
-   * https://github.com/webpack/webpack/issues/2010
+   * Отключаем обработку __dirname и __filename со стороны webpack.
+   * При запуске бандла в node.js будут использованы стандартные значения node.js.
+   * Подробности: https://github.com/webpack/webpack/issues/2010
    */
   node: {
     __dirname: false,

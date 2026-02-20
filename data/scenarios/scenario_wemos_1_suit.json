@@ -1,0 +1,13 @@
+[
+  {
+    "id": "scenario-row-wemos-single-1",
+    "costume": "data/costumes/wemos_suit_01.json",
+    "patterns": [
+      {
+        "id": "scenario-pattern-wemos-single-1",
+        "name": "data/patterns/wemos_pattern_single_01.json",
+        "pause_len": 600
+      }
+    ]
+  }
+]

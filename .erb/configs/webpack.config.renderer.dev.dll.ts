@@ -1,5 +1,5 @@
 /**
- * Builds the DLL for development electron renderer process
+ * Сборка DLL для процесса отрисовки Electron в режиме разработки
  */
 
 import webpack from 'webpack';
@@ -26,7 +26,7 @@ const configuration: webpack.Configuration = {
   externals: ['fsevents', 'crypto-browserify'],
 
   /**
-   * Use `module` from `webpack.config.renderer.dev.js`
+   * Используем `module` из `webpack.config.renderer.dev.js`
    */
   module: require('./webpack.config.renderer.dev').default.module,
 
@@ -50,13 +50,11 @@ const configuration: webpack.Configuration = {
     }),
 
     /**
-     * Create global constants which can be configured at compile time.
+     * Создаем глобальные константы, которые задаются во время сборки.
      *
-     * Useful for allowing different behaviour between development builds and
-     * release builds
+     * Это позволяет различать поведение отладочной и релизной сборок.
      *
-     * NODE_ENV should be production so that modules do not perform certain
-     * development checks
+     * Для этого конфига задаем NODE_ENV='development'.
      */
     new webpack.EnvironmentPlugin({
       NODE_ENV: 'development',

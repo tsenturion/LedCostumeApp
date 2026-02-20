@@ -12,9 +12,9 @@ if (dependencies) {
     process.exit(0);
   }
   try {
-    // Find the reason for why the dependency is installed. If it is installed
-    // because of a devDependency then that is okay. Warn when it is installed
-    // because of a dependency
+    // Проверяем причину установки зависимости.
+    // Если она пришла из dev-зависимости — это допустимо.
+    // Предупреждаем, когда она установлена как обычная зависимость.
     const { dependencies: dependenciesObject } = JSON.parse(
       execSync(`npm ls ${nativeDeps.join(' ')} --json`).toString(),
     );

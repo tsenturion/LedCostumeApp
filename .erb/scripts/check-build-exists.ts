@@ -1,4 +1,4 @@
-// Check if the renderer and main bundles are built
+// Проверяем, что собраны бандлы процесса отрисовки и основного процесса
 import path from 'path';
 import chalk from 'chalk';
 import fs from 'fs';
@@ -10,7 +10,7 @@ const rendererPath = path.join(webpackPaths.distRendererPath, 'renderer.js');
 if (!fs.existsSync(mainPath)) {
   throw new Error(
     chalk.whiteBright.bgRed.bold(
-      'The main process is not built yet. Build it by running "npm run build:main"',
+      'Main-процесс еще не собран. Выполните "npm run build:main"',
     ),
   );
 }
@@ -18,7 +18,7 @@ if (!fs.existsSync(mainPath)) {
 if (!fs.existsSync(rendererPath)) {
   throw new Error(
     chalk.whiteBright.bgRed.bold(
-      'The renderer process is not built yet. Build it by running "npm run build:renderer"',
+      'Renderer-процесс еще не собран. Выполните "npm run build:renderer"',
     ),
   );
 }

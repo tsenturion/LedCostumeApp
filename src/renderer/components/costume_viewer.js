@@ -1,416 +1,617 @@
-import React, { useRef, useEffect, useState } from 'react'
-import paper from 'paper'
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { toMS } from '../../utils';
+import {
+  DEFAULT_LED_COLOR,
+  normalizeCostumeDocument,
+} from '../services/costume_service';
 
-const CostumeViewer = ({ costume, selection, onChangeSelection, pattern, currentTime }) => {
-  const canvasRef = useRef(null)
-  const initialized = useRef(false)
-  const savedViewState = useRef({ center: null, zoom: null })
-  const initialViewState = useRef({ center: null, zoom: null })
-  const [selectionRectangle, setSelectionRectangle] = useState(null)
+const LED_RADIUS = 3;
+const GRID_SIZE = 1400;
+const DRAG_THRESHOLD = 4;
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 8;
+const ZOOM_STEP = 1.08;
+const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 
-  const bodyPartsRef = useRef([])
-
-  const LED_RADIUS = 3
-
-  // Serializes the costume data
-  const serialize = data => {
-    if (!data) return null
-    return data.map(part => ({
-      name: part.dataId,
-      port_number: part.portNumber,
-      leds_count: part.leds.length,
-      leds_positions: part.leds.map(led => ({
-        x: led.position.x,
-        y: led.position.y
-      }))
-    }))
+const normalizeLedColor = (value) => {
+  const candidate = String(value || '').trim();
+  if (!HEX_COLOR_RE.test(candidate)) {
+    return DEFAULT_LED_COLOR;
   }
+  return candidate.toUpperCase();
+};
 
-  // Clears the canvas of previous objects
-  const clearCanvas = () => {
-    bodyPartsRef.current.forEach(part => {
-      part.leds.forEach(led => {
-          led.data.ledIdText?.remove()
-        led.remove()
-      })
-    })
-  }
+const buildActiveLedColorMap = (pattern, currentTime) => {
+  const colorMap = new Map();
+  const seqs = Array.isArray(pattern?.seqs) ? pattern.seqs : [];
 
-  // Updates LEDs in a body part
-  const updateLEDs = (partData, positions, dataId) => {
-    const leds = []
-    const { part } = partData
+  seqs.forEach((seq) => {
+    if (!Array.isArray(seq?.leds) || seq.leds.length === 0) {
+      return;
+    }
 
-    partData.leds.forEach(led => {led.data.ledIdText?.remove();led.remove();})
-
-    positions.forEach((position, index) => {
-      const x = part.bounds.left + position.x
-      const y = part.bounds.top + position.y
-      const id = `${dataId}_${index}`
-      let ledIdText = null;
-      if (selection.includes(id)) {
-        ledIdText = new paper.PointText({
-          point: new paper.Point(x, y + LED_RADIUS*3),
-          content: index,
-          fillColor: 'lightgrey',
-          justification: 'center',
-          fontFamily: 'Arial',
-          fontWeight: 'bold',
-          fontSize: 6}
-        )
-      }
-      const led = new paper.Path.Circle({
-        center: new paper.Point(x, y),
-        radius: LED_RADIUS,
-        fillColor: selection.includes(id) ? 'blue' : 'yellow',
-        data: { dataId, ledIdText, index, movable: false }
-      })
-      leds.push(led)
-    })
-
-    return { leds }
-  }
-
-  // Updates the costume view
-  const updateCostume = () => {
-    clearCanvas()
-    costume.forEach(partData => {
-      const existingPart = bodyPartsRef.current.find(
-        part => part.dataId === partData.name
-      )
-      if (existingPart) {
-        existingPart.portNumber = partData.port_number
-        existingPart.portText.content = partData.port_number
-        const { leds } = updateLEDs(
-          existingPart,
-          partData.leds_positions,
-          partData.name
-        )
-        existingPart.leds = leds
-      }
-    })
-  }
-
-  const handleClickLED = (event, ledData) => {
-    const id = `${ledData.dataId}_${ledData.index}`
-    let c = selection.length > 0 ? Array.from(selection) : [id]
-    if (event.ctrlKey || event.metaKey) {
-      if (c.includes(id)) {
-        c = c.filter(e => e != id)
-      } else {
-        c.push(id)
-      }
-    } else {
-      if (selection.length == 1 && selection[0] == id) {
-        c = []
-      } else {
-        c = [id]
+    let activeColor = '';
+    const sequence = Array.isArray(seq?.sequence) ? seq.sequence : [];
+    for (let index = 0; index < sequence.length; index += 1) {
+      const segment = sequence[index];
+      const start = toMS(segment.start);
+      const end = toMS(segment.end);
+      if (currentTime >= start && currentTime <= end) {
+        activeColor = String(segment.color || '').trim();
+        break;
       }
     }
-    onChangeSelection(Array.from(c))
+
+    if (!activeColor) {
+      return;
+    }
+
+    seq.leds.forEach((ledId) => {
+      colorMap.set(String(ledId), activeColor);
+    });
+  });
+
+  return colorMap;
+};
+
+const getLedColor = (
+  activeLedColorMap,
+  ledId,
+  selectedSet,
+  defaultLedColor,
+) => {
+  const activeColor = activeLedColorMap.get(String(ledId));
+  if (activeColor) {
+    return activeColor;
   }
 
-  const getCursorPosition = event => {
-    const rect = canvasRef.current.getBoundingClientRect()
-    const point = new paper.Point(
-      event.clientX - rect.left,
-      event.clientY - rect.top
-    )
-    return paper.view.viewToProject(point)
-  }
+  return selectedSet.has(ledId) ? '#2563eb' : defaultLedColor;
+};
+
+function CostumeViewer({
+  costume,
+  selection,
+  onChangeSelection,
+  pattern,
+  currentTime,
+}) {
+  const containerRef = useRef(null);
+  const canvasRef = useRef(null);
+  const paperRef = useRef(null);
+  const viewStateRef = useRef({ center: null, zoom: null });
+  const ledItemsRef = useRef([]);
+  const dragStateRef = useRef(null);
+  const panStateRef = useRef(null);
+  const suppressClickRef = useRef(false);
+  const selectionRef = useRef([]);
+  const selectionRafRef = useRef(null);
+  const pendingSelectionBoxRef = useRef(null);
+
+  const [selectionBox, setSelectionBox] = useState(null);
+
+  const scheduleSelectionBoxUpdate = useCallback((nextSelectionBox) => {
+    pendingSelectionBoxRef.current = nextSelectionBox;
+    if (selectionRafRef.current !== null) {
+      return;
+    }
+
+    selectionRafRef.current = window.requestAnimationFrame(() => {
+      selectionRafRef.current = null;
+      setSelectionBox(pendingSelectionBoxRef.current);
+    });
+  }, []);
+
+  const selectedSet = useMemo(
+    () => new Set(Array.isArray(selection) ? selection : []),
+    [selection],
+  );
+  const activeLedColorMap = useMemo(
+    () => buildActiveLedColorMap(pattern, currentTime),
+    [pattern, currentTime],
+  );
+  const costumeDocument = useMemo(
+    () => normalizeCostumeDocument(costume),
+    [costume],
+  );
+  const renderedParts = useMemo(
+    () => costumeDocument.parts || [],
+    [costumeDocument.parts],
+  );
+  const templateParts = useMemo(
+    () =>
+      (costumeDocument.template?.parts || []).filter(
+        (part) => part.enabled !== false,
+      ),
+    [costumeDocument.template?.parts],
+  );
 
   useEffect(() => {
-    bodyPartsRef.current.forEach(bp=>{
-      bp.leds.forEach(led=>{
-        led.fillColor = "#000000";
-        pattern.seqs.forEach(seq=>{
-          if (seq.leds.includes(`${led.data.dataId}_${led.data.index}`)) {
-            seq.sequence.forEach(seqseq=>{
-              if (currentTime > seqseq.start && currentTime < seqseq.end) {
-                led.fillColor = seqseq.color;
-              }
+    selectionRef.current = Array.isArray(selection) ? selection : [];
+  }, [selection]);
+
+  const containerElement = containerRef.current;
+  const canvasElement = canvasRef.current;
+  const overlayOffset =
+    containerElement && canvasElement
+      ? (() => {
+          const containerRect = containerElement.getBoundingClientRect();
+          const canvasRect = canvasElement.getBoundingClientRect();
+          return {
+            left:
+              canvasRect.left -
+              containerRect.left +
+              containerElement.scrollLeft,
+            top:
+              canvasRect.top - containerRect.top + containerElement.scrollTop,
+          };
+        })()
+      : { left: 0, top: 0 };
+
+  useEffect(() => {
+    let mounted = true;
+    let detachEvents = () => {};
+
+    const renderCanvas = async () => {
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        return;
+      }
+
+      if (!paperRef.current) {
+        const paperModule = await import('paper');
+        if (!mounted) {
+          return;
+        }
+        paperModule.default.setup(canvas);
+        paperRef.current = paperModule.default;
+        viewStateRef.current = {
+          center: paperModule.default.view.center.clone(),
+          zoom: paperModule.default.view.zoom,
+        };
+      }
+
+      const paper = paperRef.current;
+      const savedCenter = viewStateRef.current.center;
+      const savedZoom = viewStateRef.current.zoom;
+
+      paper.project.clear();
+      ledItemsRef.current = [];
+
+      if (savedCenter && savedZoom) {
+        paper.view.center = savedCenter;
+        paper.view.zoom = savedZoom;
+      }
+
+      const centerX = paper.view.center.x;
+      const centerY = paper.view.center.y;
+
+      const background = new paper.Path.Rectangle({
+        from: [-GRID_SIZE + centerX, -GRID_SIZE + centerY],
+        to: [GRID_SIZE + centerX, GRID_SIZE + centerY],
+        fillColor: '#202020',
+      });
+      background.sendToBack();
+
+      Array.from({ length: GRID_SIZE * 2 + 1 })
+        .filter((_, index) => index % 10 === 0)
+        .forEach((_, index) => {
+          const x = index - GRID_SIZE + centerX;
+          const verticalLine = new paper.Path.Line({
+            from: [x, -GRID_SIZE + centerY],
+            to: [x, GRID_SIZE + centerY],
+            strokeColor: '#343434',
+            strokeWidth: index % 50 === 0 ? 1 : 0.3,
+          });
+          verticalLine.sendToBack();
+        });
+
+      Array.from({ length: GRID_SIZE * 2 + 1 })
+        .filter((_, index) => index % 10 === 0)
+        .forEach((_, index) => {
+          const y = index - GRID_SIZE + centerY;
+          const horizontalLine = new paper.Path.Line({
+            from: [-GRID_SIZE + centerX, y],
+            to: [GRID_SIZE + centerX, y],
+            strokeColor: '#343434',
+            strokeWidth: index % 50 === 0 ? 1 : 0.3,
+          });
+          horizontalLine.sendToBack();
+        });
+
+      const bodyPartBounds = new Map();
+      templateParts.forEach((templatePart) => {
+        const width = Math.max(12, Number(templatePart?.size?.width || 12));
+        const height = Math.max(12, Number(templatePart?.size?.height || 12));
+        const x = centerX + Number(templatePart?.center?.x || 0);
+        const y = centerY + Number(templatePart?.center?.y || 0);
+        const fillColor = String(templatePart?.fill || '#5f5f5f');
+
+        const shape =
+          templatePart?.shape === 'ellipse'
+            ? new paper.Path.Ellipse({
+                center: new paper.Point(x, y),
+                size: [width, height],
+                fillColor,
+                strokeColor: '#0f0f0f',
+                strokeWidth: 1,
+              })
+            : new paper.Path.Rectangle({
+                point: new paper.Point(x - width / 2, y - height / 2),
+                size: [width, height],
+                fillColor,
+                strokeColor: '#0f0f0f',
+                strokeWidth: 1,
+              });
+
+        shape.data = { bodyPartId: templatePart.id };
+        bodyPartBounds.set(templatePart.id, shape.bounds);
+      });
+
+      renderedParts.forEach((partData) => {
+        const bounds = bodyPartBounds.get(partData.name);
+        if (!bounds) {
+          return;
+        }
+        const defaultLedColor = normalizeLedColor(
+          partData?.led_color || partData?.ledColor,
+        );
+
+        (partData.leds_positions || []).forEach((position, index) => {
+          const ledId = `${partData.name}_${index}`;
+          const ledPath = new paper.Path.Circle({
+            center: new paper.Point(
+              bounds.left + position.x,
+              bounds.top + position.y,
+            ),
+            radius: LED_RADIUS,
+            fillColor: defaultLedColor,
+            strokeColor: '#0f0f0f',
+            strokeWidth: 0.2,
+          });
+          ledPath.data = { ledId };
+          ledItemsRef.current.push({
+            ledId,
+            path: ledPath,
+            defaultLedColor,
+          });
+        });
+      });
+
+      const getCursorProjectPoint = (event) => {
+        const rect = canvas.getBoundingClientRect();
+        const point = new paper.Point(
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+        );
+        return paper.view.viewToProject(point);
+      };
+
+      const getCanvasLocalPoint = (event) => {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+        };
+      };
+
+      const handleWheel = (event) => {
+        event.preventDefault();
+
+        if (event.shiftKey) {
+          const deltaPoint = new paper.Point(
+            event.deltaX,
+            event.deltaY,
+          ).multiply(0.1);
+          paper.view.center = paper.view.center.add(deltaPoint);
+        } else {
+          const cursorPoint = getCursorProjectPoint(event);
+          const currentZoom = paper.view.zoom;
+          const zoomFactor = event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+          const nextZoom = Math.max(
+            MIN_ZOOM,
+            Math.min(MAX_ZOOM, currentZoom * zoomFactor),
+          );
+
+          if (nextZoom !== currentZoom) {
+            const zoomRatio = currentZoom / nextZoom;
+            const centerToCursor = cursorPoint.subtract(paper.view.center);
+            paper.view.center = cursorPoint.subtract(
+              centerToCursor.multiply(zoomRatio),
+            );
+            paper.view.zoom = nextZoom;
+          }
+        }
+
+        viewStateRef.current = {
+          center: paper.view.center.clone(),
+          zoom: paper.view.zoom,
+        };
+      };
+
+      const handleMouseDown = (event) => {
+        if (event.button === 1) {
+          event.preventDefault();
+          panStateRef.current = {
+            startX: event.clientX,
+            startY: event.clientY,
+            startCenter: paper.view.center.clone(),
+          };
+          canvas.style.cursor = 'grabbing';
+          return;
+        }
+
+        if (event.button !== 0) {
+          return;
+        }
+
+        const startPoint = getCanvasLocalPoint(event);
+        dragStateRef.current = {
+          startPoint,
+          currentPoint: startPoint,
+          dragging: false,
+          additive: event.metaKey || event.ctrlKey,
+        };
+      };
+
+      const handleMouseMove = (event) => {
+        if (panStateRef.current) {
+          const deltaX =
+            (event.clientX - panStateRef.current.startX) / paper.view.zoom;
+          const deltaY =
+            (event.clientY - panStateRef.current.startY) / paper.view.zoom;
+          paper.view.center = panStateRef.current.startCenter.subtract(
+            new paper.Point(deltaX, deltaY),
+          );
+          viewStateRef.current = {
+            center: paper.view.center.clone(),
+            zoom: paper.view.zoom,
+          };
+          scheduleSelectionBoxUpdate(null);
+          return;
+        }
+
+        if (!dragStateRef.current) {
+          return;
+        }
+
+        const currentPoint = getCanvasLocalPoint(event);
+        const dragState = dragStateRef.current;
+        dragState.currentPoint = currentPoint;
+
+        const deltaX = Math.abs(currentPoint.x - dragState.startPoint.x);
+        const deltaY = Math.abs(currentPoint.y - dragState.startPoint.y);
+        const isDragging = deltaX >= DRAG_THRESHOLD || deltaY >= DRAG_THRESHOLD;
+        dragState.dragging = isDragging;
+
+        if (!isDragging) {
+          scheduleSelectionBoxUpdate(null);
+          return;
+        }
+
+        scheduleSelectionBoxUpdate({
+          left: Math.min(dragState.startPoint.x, currentPoint.x),
+          top: Math.min(dragState.startPoint.y, currentPoint.y),
+          width: Math.abs(currentPoint.x - dragState.startPoint.x),
+          height: Math.abs(currentPoint.y - dragState.startPoint.y),
+        });
+      };
+
+      const handleMouseUp = () => {
+        if (panStateRef.current) {
+          panStateRef.current = null;
+          canvas.style.cursor = 'default';
+          return;
+        }
+
+        const dragState = dragStateRef.current;
+        if (!dragState) {
+          return;
+        }
+
+        if (dragState.dragging) {
+          const boxLeft = Math.min(
+            dragState.startPoint.x,
+            dragState.currentPoint.x,
+          );
+          const boxTop = Math.min(
+            dragState.startPoint.y,
+            dragState.currentPoint.y,
+          );
+          const boxRight = Math.max(
+            dragState.startPoint.x,
+            dragState.currentPoint.x,
+          );
+          const boxBottom = Math.max(
+            dragState.startPoint.y,
+            dragState.currentPoint.y,
+          );
+
+          const selectedByBox = ledItemsRef.current
+            .filter((ledItem) => {
+              const viewPoint = paper.view.projectToView(ledItem.path.position);
+              return (
+                viewPoint.x >= boxLeft &&
+                viewPoint.x <= boxRight &&
+                viewPoint.y >= boxTop &&
+                viewPoint.y <= boxBottom
+              );
             })
+            .map((ledItem) => ledItem.ledId);
+
+          if (selectedByBox.length > 0) {
+            const baseSelection = dragState.additive
+              ? Array.from(
+                  new Set([...(selectionRef.current || []), ...selectedByBox]),
+                )
+              : selectedByBox;
+            onChangeSelection(baseSelection);
+          } else if (!dragState.additive) {
+            onChangeSelection([]);
           }
-        })
-      })
-    })
-  }, [pattern, currentTime, costume])
 
-  // Effect to initialize canvas and paper.js
-  useEffect(() => {
-    const canvas = canvasRef.current
+          suppressClickRef.current = true;
+          setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 0);
+        }
 
-    if (!initialized.current) {
-      paper.setup(canvas)
-      initialized.current = true
-      initialViewState.current = {
-        center: paper.view.center.clone(),
-        zoom: paper.view.zoom
-      }
-      savedViewState.current = {
-        center: paper.view.center.clone(),
-        zoom: paper.view.zoom
-      }
-    }
+        scheduleSelectionBoxUpdate(null);
+        dragStateRef.current = null;
+      };
 
-    paper.project.clear()
-    if (savedViewState.current.center && savedViewState.current.zoom) {
-      paper.view.center = savedViewState.current.center
-      paper.view.zoom = savedViewState.current.zoom
-    }
+      const handleClick = (event) => {
+        if (suppressClickRef.current) {
+          return;
+        }
 
-    const centerX = initialViewState.current.center.x
-    const centerY = initialViewState.current.center.y
+        const cursorPoint = getCursorProjectPoint(event);
+        const hitResult = paper.project.hitTest(cursorPoint, { fill: true });
+        const ledId = hitResult?.item?.data?.ledId;
+        if (!ledId) {
+          return;
+        }
 
-    const drawGrid = (height, width) => {
-      const gridColor = '#202020'
-      const linesColor = '#343434'
+        const currentSelection = Array.isArray(selectionRef.current)
+          ? [...selectionRef.current]
+          : [];
+        const isMultiSelect = event.metaKey || event.ctrlKey;
 
-      new paper.Path.Rectangle({
-        from: [-width + centerX, -height + centerY],
-        to: [width + centerX, height + centerY],
-        fillColor: gridColor
-      })
-
-      for (let x = 0; x <= width * 2; x += 10) {
-        new paper.Path.Line({
-          from: [x - width + centerX, -height + centerY],
-          to: [x - width + centerX, height + centerY],
-          strokeColor: linesColor,
-          strokeWidth: x % 50 === 0 ? 1 : 0.3
-        })
-      }
-      for (let y = 0; y <= height * 2; y += 10) {
-        new paper.Path.Line({
-          from: [0 - width + centerX, y - height + centerY],
-          to: [width + centerX, y - height + centerY],
-          strokeColor: linesColor,
-          strokeWidth: y % 50 === 0 ? 1 : 0.3
-        })
-      }
-    }
-
-    const createBodyPart = (dataId, center, size, fillColor, offset = 0) => {
-      const part = new paper.Path.Rectangle({
-        point: new paper.Point(
-          center.x - size.width / 2 + offset,
-          center.y - size.height / 2
-        ),
-        size: [size.width, size.height],
-        fillColor,
-        strokeColor: 'black'
-      })
-      part.data.defaultFillColor = fillColor
-      part.data.dataId = dataId
-
-      const portText = new paper.PointText({
-        point: [center.x + offset, center.y - size.height / 2 + 6],
-        content: '1',
-        fillColor: 'red',
-        justification: 'center',
-        fontFamily: 'Arial',
-        fontWeight: 'bold',
-        fontSize: 6
-      })
-
-      return { part, portText, dataId, leds: [], lines: [], portNumber: -1 }
-    }
-
-    drawGrid(1400, 1400)
-
-    const bodyParts = ['front', 'back'].flatMap(side => {
-      const offset = side === 'front' ? -100 : 100
-      return [
-        createBodyPart(
-          `head_${side}`,
-          new paper.Point(centerX, centerY - 105),
-          { width: 50, height: 50 },
-          'grey',
-          offset
-        ),
-        createBodyPart(
-          `body_${side}`,
-          new paper.Point(centerX, centerY),
-          { width: 100, height: 150 },
-          'grey',
-          offset
-        ),
-        createBodyPart(
-          `left_hand_${side}`,
-          new paper.Point(centerX - 75, centerY - 10),
-          { width: 30, height: 130 },
-          'grey',
-          offset
-        ),
-        createBodyPart(
-          `right_hand_${side}`,
-          new paper.Point(centerX + 75, centerY - 10),
-          { width: 30, height: 130 },
-          'grey',
-          offset
-        ),
-        createBodyPart(
-          `left_leg_${side}`,
-          new paper.Point(centerX - 30, centerY + 140),
-          { width: 30, height: 120 },
-          'grey',
-          offset
-        ),
-        createBodyPart(
-          `right_leg_${side}`,
-          new paper.Point(centerX + 30, centerY + 140),
-          { width: 30, height: 120 },
-          'grey',
-          offset
-        )
-      ]
-    })
-
-    bodyPartsRef.current = bodyParts
-
-    const changeZoom = (oldZoom, delta) =>
-      delta < 0 ? oldZoom * 0.95 : oldZoom / 0.95
-
-    const changeCenter = (oldCenter, deltaX, deltaY, factor) =>
-      oldCenter.add(new paper.Point(-deltaX, -deltaY).multiply(factor))
-
-    const handleWheel = event => {
-      event.preventDefault()
-      if (!event.altKey) {
-        paper.view.center = changeCenter(
-          paper.view.center,
-          event.deltaX,
-          event.deltaY,
-          0.1
-        )
-      } else {
-        paper.view.zoom = changeZoom(paper.view.zoom, event.deltaY)
-      }
-      savedViewState.current = {
-        center: paper.view.center.clone(),
-        zoom: paper.view.zoom
-      }
-    }
-
-    canvas.addEventListener('wheel', handleWheel)
-
-    const handleMouseDown = event => {
-      // offsetRef.current = hitResult.item.position.subtract(cursor);
-      // const startPoint = paper.view.viewToProject(new paper.Point(event.clientX, event.clientY));
-      const rect = new paper.Path.Rectangle({
-        point: cursor,
-        size: new paper.Size(0.2, 0.2),
-        strokeColor: 'blue',
-        strokeWidth: 1,
-        dashArray: [5, 5]
-      })
-
-      // const isCtrlKey = event.ctrlKey || event.metaKey;
-
-      // // Track the current selection rectangle
-      setSelectionRectangle(rect)
-    }
-
-    let tool = new paper.Tool()
-    let rectanglePath // Переменная для хранения рисуемого прямоугольника
-    let startPoint // Точка начала рисования
-    let prevSelection = [];
-
-    tool.onMouseDown = event => {
-      console.log('StartPoint', event.point)
-      // Запоминаем начальную точку
-      if (event.event.altKey) {
-        startPoint = event.point
-        prevSelection = selection
-      }
-      // Создаем новый прямоугольник при каждом нажатии мыши
-    }
-
-    tool.onMouseUp = event => {
-      rectanglePath?.remove()
-      startPoint = null
-      paper.view.draw()
-    }
-
-    tool.onMouseDrag = event => {
-      if (!startPoint) {
-        return
-      }
-      // console.log('Selection start', event.point)
-      // При перемещении мыши изменяем размеры прямоугольника
-      const rectTopLeft = new paper.Point(
-        Math.min(startPoint.x, event.point.x),
-        Math.min(startPoint.y, event.point.y)
-      )
-      const rectSize = new paper.Size(
-        Math.abs(event.point.x - startPoint.x),
-        Math.abs(event.point.y - startPoint.y)
-      )
-      let goodLeds = []
-
-      bodyPartsRef.current.forEach(bp => {
-        bp.leds.forEach(led => {
-          if (
-            led.position.x >= rectTopLeft.x &&
-            led.position.x <= rectTopLeft.x + rectSize.width &&
-            led.position.y >= rectTopLeft.y &&
-            led.position.y <= rectTopLeft.y + rectSize.height
-          ) {
-            goodLeds.push(`${bp.dataId}_${led.data.index}`)
+        if (isMultiSelect) {
+          if (currentSelection.includes(ledId)) {
+            onChangeSelection(currentSelection.filter((id) => id !== ledId));
+          } else {
+            onChangeSelection([...currentSelection, ledId]);
           }
-        })
-      })
-      if (event.event.metaKey || event.event.ctrlKey) {
-        goodLeds = prevSelection.concat(goodLeds);
-      }
-      onChangeSelection(goodLeds)
+          return;
+        }
 
-      rectanglePath?.remove() // Удаляем старый прямоугольник
-      rectanglePath = new paper.Path.Rectangle({
-        point: rectTopLeft,
-        size: rectSize,
-        strokeColor: '#B4D5FE',
-        strokeWidth: 2
-      })
-      // console.log('Selection End', event.point, rectanglePath.bounds)
-      // Вызываем перерисовку канваса
-      paper.view.draw()
-    }
+        if (currentSelection.length === 1 && currentSelection[0] === ledId) {
+          onChangeSelection([]);
+          return;
+        }
 
-    // canvas.addEventListener('mouseup', onMouseUp);
+        onChangeSelection([ledId]);
+      };
+
+      const handleAuxClick = (event) => {
+        if (event.button === 1) {
+          event.preventDefault();
+        }
+      };
+
+      canvas.addEventListener('wheel', handleWheel, { passive: false });
+      canvas.addEventListener('mousedown', handleMouseDown);
+      canvas.addEventListener('mousemove', handleMouseMove);
+      canvas.addEventListener('mouseup', handleMouseUp);
+      canvas.addEventListener('mouseleave', handleMouseUp);
+      canvas.addEventListener('click', handleClick);
+      canvas.addEventListener('auxclick', handleAuxClick);
+
+      detachEvents = () => {
+        canvas.removeEventListener('wheel', handleWheel);
+        canvas.removeEventListener('mousedown', handleMouseDown);
+        canvas.removeEventListener('mousemove', handleMouseMove);
+        canvas.removeEventListener('mouseup', handleMouseUp);
+        canvas.removeEventListener('mouseleave', handleMouseUp);
+        canvas.removeEventListener('click', handleClick);
+        canvas.removeEventListener('auxclick', handleAuxClick);
+        if (selectionRafRef.current !== null) {
+          window.cancelAnimationFrame(selectionRafRef.current);
+          selectionRafRef.current = null;
+        }
+        pendingSelectionBoxRef.current = null;
+        setSelectionBox(null);
+        dragStateRef.current = null;
+        panStateRef.current = null;
+        viewStateRef.current = {
+          center: paper.view.center.clone(),
+          zoom: paper.view.zoom,
+        };
+      };
+    };
+
+    renderCanvas();
 
     return () => {
-      tool.remove() // Очистка ресурсов
-      canvas.removeEventListener('wheel', handleWheel)
-      paper.project.clear()
-    }
-  }, [costume])
+      mounted = false;
+      if (selectionRafRef.current !== null) {
+        window.cancelAnimationFrame(selectionRafRef.current);
+        selectionRafRef.current = null;
+      }
+      pendingSelectionBoxRef.current = null;
+      detachEvents();
+    };
+  }, [
+    onChangeSelection,
+    renderedParts,
+    scheduleSelectionBoxUpdate,
+    templateParts,
+  ]);
 
   useEffect(() => {
-    const handleClick = event => {
-      const cursor = getCursorPosition(event)
-      const hitResult = paper.project.hitTest(cursor, { fill: true })
-      if (hitResult?.item?.data?.movable == false) {
-        handleClickLED(event, hitResult.item.data)
-      }
+    const paper = paperRef.current;
+    if (!paper || !Array.isArray(ledItemsRef.current)) {
+      return;
     }
-    updateCostume()
 
-    canvasRef.current.addEventListener('click', handleClick)
-    return () => {
-      canvasRef.current?.removeEventListener('click', handleClick)
-    }
-  }, [selection, costume])
+    ledItemsRef.current.forEach((ledItem) => {
+      const nextColor = getLedColor(
+        activeLedColorMap,
+        ledItem.ledId,
+        selectedSet,
+        ledItem.defaultLedColor || DEFAULT_LED_COLOR,
+      );
+      ledItem.path.fillColor = nextColor;
+    });
+
+    paper.view.update();
+  }, [activeLedColorMap, selectedSet]);
 
   return (
-    <div className="costumeViewerCanvasHolder" style={{ display: 'flex' }}>
+    <div
+      ref={containerRef}
+      className="costumeViewerCanvasHolder"
+      style={{
+        display: 'flex',
+        position: 'relative',
+        width: '100%',
+        overflowX: 'auto',
+      }}
+    >
       <canvas
         ref={canvasRef}
-        id='costumeCanvas'
-        style={{ margin: '0 ', width: '600px', height: '400px' }}
-      ></canvas>
+        id="costumeCanvas"
+        width={600}
+        height={400}
+        style={{
+          margin: '0 auto',
+          width: '100%',
+          maxWidth: '600px',
+          height: '400px',
+        }}
+      />
+      {selectionBox && (
+        <div
+          style={{
+            position: 'absolute',
+            left: overlayOffset.left + selectionBox.left,
+            top: overlayOffset.top + selectionBox.top,
+            width: selectionBox.width,
+            height: selectionBox.height,
+            border: '1px dashed #90cdf4',
+            backgroundColor: 'rgba(144, 205, 244, 0.2)',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
     </div>
-  )
+  );
 }
 
-export default CostumeViewer
+export default CostumeViewer;

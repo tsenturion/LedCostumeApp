@@ -1,34 +1,53 @@
-// Disable no-unused-vars, broken for spread args
-/* eslint no-unused-vars: off */
 import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron';
 
 export type Channels = 'ipc-example';
 
 const electronHandler = {
-    saveFile: (options: object) => ipcRenderer.invoke('dialog:save-file', options),
-    openFile: (options: object) => ipcRenderer.invoke('dialog:open-file', options),
-    writeFile: (path: string, data: object) => ipcRenderer.invoke('write-file', { path, data }),
-    readFile: (path: string) => ipcRenderer.invoke('read-file', { path }),
-    readRawFile: (path: string) => ipcRenderer.invoke('read-raw-file', { path }),
-    trackDuration: (path: string) => ipcRenderer.invoke('track-duration', { path }),
+  saveFile: (options: object) =>
+    ipcRenderer.invoke('dialog:save-file', options),
+  openFile: (options: object) =>
+    ipcRenderer.invoke('dialog:open-file', options),
+  writeFile: (path: string, data: object) =>
+    ipcRenderer.invoke('write-file', { path, data }),
+  readFile: (path: string) => ipcRenderer.invoke('read-file', { path }),
+  readRawFile: (path: string) => ipcRenderer.invoke('read-raw-file', { path }),
+  trackDuration: (path: string) =>
+    ipcRenderer.invoke('track-duration', { path }),
+  importMusicFile: (sourcePath: string) =>
+    ipcRenderer.invoke('import-music-file', { sourcePath }),
+  createScenarioArchive: (scenarioPath: string) =>
+    ipcRenderer.invoke('create-scenario-archive', { scenarioPath }),
+  mcuListPorts: () => ipcRenderer.invoke('mcu:list-ports'),
+  mcuStatus: () => ipcRenderer.invoke('mcu:status'),
+  mcuConnect: (portPath: string, baudRate?: number) =>
+    ipcRenderer.invoke('mcu:connect', { portPath, baudRate }),
+  mcuDisconnect: () => ipcRenderer.invoke('mcu:disconnect'),
+  mcuSendScenario: (scenarioData: any[], mode?: string, deviceConfig?: any) =>
+    ipcRenderer.invoke('mcu:send-scenario', {
+      scenarioData,
+      mode,
+      deviceConfig,
+    }),
 
-    readCatalog: (path: string) => ipcRenderer.invoke('read-catalog', { path }),
+  readCatalog: (path: string) => ipcRenderer.invoke('read-catalog', { path }),
+  setWindowUnsavedState: (hasUnsavedChanges: boolean) =>
+    ipcRenderer.send('window:set-unsaved-state', hasUnsavedChanges),
 
-    sendMessage(channel: Channels, ...args: unknown[]) {
-      ipcRenderer.send(channel, ...args);
-    },
-    on(channel: Channels, func: (...args: unknown[]) => void) {
-      const subscription = (_event: IpcRendererEvent, ...args: unknown[]) =>
-        func(...args);
-      ipcRenderer.on(channel, subscription);
+  sendMessage(channel: Channels, ...args: unknown[]) {
+    ipcRenderer.send(channel, ...args);
+  },
+  on(channel: Channels, func: (...args: unknown[]) => void) {
+    const subscription = (_event: IpcRendererEvent, ...args: unknown[]) =>
+      func(...args);
+    ipcRenderer.on(channel, subscription);
 
-      return () => {
-        ipcRenderer.removeListener(channel, subscription);
-      };
-    },
-    once(channel: Channels, func: (...args: unknown[]) => void) {
-      ipcRenderer.once(channel, (_event, ...args) => func(...args));
-    },
+    return () => {
+      ipcRenderer.removeListener(channel, subscription);
+    };
+  },
+  once(channel: Channels, func: (...args: unknown[]) => void) {
+    ipcRenderer.once(channel, (_event, ...args) => func(...args));
+  },
 };
 
 contextBridge.exposeInMainWorld('electron', electronHandler);

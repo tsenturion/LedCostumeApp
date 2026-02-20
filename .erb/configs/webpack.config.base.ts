@@ -1,5 +1,5 @@
 /**
- * Base webpack config used across other specific configs
+ * Базовая конфигурация webpack, используемая в остальных конфигах
  */
 
 import webpack from 'webpack';
@@ -20,7 +20,7 @@ const configuration: webpack.Configuration = {
         use: {
           loader: 'ts-loader',
           options: {
-            // Remove this line to enable type checking in webpack builds
+            // Удалите эту строку, если нужна проверка типов во время webpack-сборки
             transpileOnly: true,
             compilerOptions: {
               module: 'esnext',
@@ -33,19 +33,19 @@ const configuration: webpack.Configuration = {
 
   output: {
     path: webpackPaths.srcPath,
-    // https://github.com/webpack/webpack/issues/1114
+    // Подробности: https://github.com/webpack/webpack/issues/1114
     library: {
       type: 'commonjs2',
     },
   },
 
   /**
-   * Determine the array of extensions that should be used to resolve modules.
+   * Определяем список расширений для резолва модулей.
    */
   resolve: {
     extensions: ['.js', '.jsx', '.json', '.ts', '.tsx'],
     modules: [webpackPaths.srcPath, 'node_modules'],
-    // There is no need to add aliases here, the paths in tsconfig get mirrored
+    // Здесь не нужно добавлять псевдонимы: пути из tsconfig уже зеркалируются
     plugins: [new TsconfigPathsPlugins()],
   },
 

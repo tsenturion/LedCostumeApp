@@ -1,0 +1,57 @@
+[
+  {
+    "id": "scenario-row-wemos-1",
+    "costume": "data/costumes/wemos_suit_01.json",
+    "patterns": [
+      {
+        "id": "scenario-pattern-wemos-1",
+        "name": "data/patterns/wemos_pattern_01.json",
+        "pause_len": 400
+      }
+    ]
+  },
+  {
+    "id": "scenario-row-wemos-2",
+    "costume": "data/costumes/wemos_suit_02.json",
+    "patterns": [
+      {
+        "id": "scenario-pattern-wemos-2",
+        "name": "data/patterns/wemos_pattern_02.json",
+        "pause_len": 600
+      }
+    ]
+  },
+  {
+    "id": "scenario-row-wemos-3",
+    "costume": "data/costumes/wemos_suit_03.json",
+    "patterns": [
+      {
+        "id": "scenario-pattern-wemos-3",
+        "name": "data/patterns/wemos_pattern_03.json",
+        "pause_len": 800
+      }
+    ]
+  },
+  {
+    "id": "scenario-row-wemos-4",
+    "costume": "data/costumes/wemos_suit_04.json",
+    "patterns": [
+      {
+        "id": "scenario-pattern-wemos-4",
+        "name": "data/patterns/wemos_pattern_04.json",
+        "pause_len": 1000
+      }
+    ]
+  },
+  {
+    "id": "scenario-row-wemos-5",
+    "costume": "data/costumes/wemos_suit_05.json",
+    "patterns": [
+      {
+        "id": "scenario-pattern-wemos-5",
+        "name": "data/patterns/wemos_pattern_05.json",
+        "pause_len": 1200
+      }
+    ]
+  }
+]

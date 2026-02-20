@@ -6,8 +6,8 @@ import baseConfig from './webpack.config.base';
 import webpackPaths from './webpack.paths';
 import checkNodeEnv from '../scripts/check-node-env';
 
-// When an ESLint server is running, we can't set the NODE_ENV so we'll check if it's
-// at the dev webpack config is not accidentally run in a production environment
+// Когда запущен ESLint-сервер, NODE_ENV может не проставиться корректно.
+// Здесь дополнительно проверяем, что конфиг разработки не запущен как production.
 if (process.env.NODE_ENV === 'production') {
   checkNodeEnv('development');
 }
@@ -35,16 +35,12 @@ const configuration: webpack.Configuration = {
     }),
 
     /**
-     * Create global constants which can be configured at compile time.
+     * Создаем глобальные константы, которые задаются во время сборки.
      *
-     * Useful for allowing different behaviour between development builds and
-     * release builds
+     * Это позволяет различать поведение отладочной и релизной сборок.
      *
-     * NODE_ENV should be production so that modules do not perform certain
-     * development checks
-     *
-     * By default, use 'development' as NODE_ENV. This can be overriden with
-     * 'staging', for example, by changing the ENV variables in the npm scripts
+     * По умолчанию используем NODE_ENV='development'.
+     * При необходимости можно переопределить через переменные окружения npm-скриптов.
      */
     new webpack.EnvironmentPlugin({
       NODE_ENV: 'development',
@@ -56,9 +52,9 @@ const configuration: webpack.Configuration = {
   ],
 
   /**
-   * Disables webpack processing of __dirname and __filename.
-   * If you run the bundle in node.js it falls back to these values of node.js.
-   * https://github.com/webpack/webpack/issues/2010
+   * Отключаем обработку __dirname и __filename со стороны webpack.
+   * При запуске бандла в node.js будут использованы стандартные значения node.js.
+   * Подробности: https://github.com/webpack/webpack/issues/2010
    */
   node: {
     __dirname: false,

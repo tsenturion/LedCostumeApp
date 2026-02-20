@@ -1,14 +1,13 @@
 import { MemoryRouter as Router, Routes, Route } from 'react-router-dom';
-import icon from '../../assets/icon.svg';
+import { ChakraProvider } from '@chakra-ui/react';
 import './App.css';
 import MainMenu from './components/main_menu';
-import { ChakraProvider } from '@chakra-ui/react'
+import theme from './theme';
 
 export default function App() {
   return (
-
-    <ChakraProvider>
-      <Router>
+    <ChakraProvider theme={theme}>
+      <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Routes>
           <Route path="/" element={<MainMenu />} />
         </Routes>

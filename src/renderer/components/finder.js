@@ -1,56 +1,104 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect } from 'react';
+import { Box, Button, HStack, Text, useToast } from '@chakra-ui/react';
+import { RepeatIcon } from '@chakra-ui/icons';
+import { hasPath } from '../../utils';
 
-import {
-  Box,
-  Flex,
-  Checkbox,
-  FormControl,
-  FormLabel,
-  Select,
-  Input,
-  InputGroup,
-  InputRightElement,
-  Button,
-  useToast,
-  Spacer,
-  IconButton,
-  Card,
-  Stack,
-  HStack
-} from '@chakra-ui/react'
-import { FaFolderOpen } from 'react-icons/fa6'
+const EMPTY_CATALOGS = {
+  patterns: [],
+  costumes: [],
+  music: [],
+  scenarios: [],
+};
 
-import { darkenColor, toMS, genUID } from './../../utils'
-import { RepeatIcon } from '@chakra-ui/icons'
+function Finder({ setFinder }) {
+  const toast = useToast();
 
-const Finder = ({ finder, setFinder }) => {
-  const fetchAll = async () => {
-    try {
-      const patterns = await window.electron.readCatalog('data/patterns/')
-      const costumes = await window.electron.readCatalog('data/costumes/')
-      const music = await window.electron.readCatalog('data/music/')
-      setFinder({ ...finder, patterns, music, costumes })
-    } catch (error) {
-      console.error('Failed to read patterns:', error)
+  const readPatternMeta = useCallback(async (patternEntry) => {
+    if (!hasPath(patternEntry?.filePath)) {
+      return {
+        ...patternEntry,
+        costumeFilename: null,
+        musicFilename: null,
+      };
     }
-  }
+
+    const readResult = await window.electron.readFile(patternEntry.filePath);
+    if (!readResult?.success) {
+      return {
+        ...patternEntry,
+        costumeFilename: null,
+        musicFilename: null,
+      };
+    }
+
+    try {
+      const parsedPattern = JSON.parse(readResult.data);
+      return {
+        ...patternEntry,
+        costumeFilename: parsedPattern?.costume?.filename || null,
+        musicFilename:
+          parsedPattern?.music?.filename ||
+          parsedPattern?.musicTrack?.audioFile ||
+          null,
+      };
+    } catch (error) {
+      return {
+        ...patternEntry,
+        costumeFilename: null,
+        musicFilename: null,
+      };
+    }
+  }, []);
+
+  const refreshCatalogs = useCallback(async () => {
+    try {
+      const patternsCatalog =
+        await window.electron.readCatalog('data/patterns/');
+      const costumes = await window.electron.readCatalog('data/costumes/');
+      const music = await window.electron.readCatalog('data/music/');
+      const scenarios = await window.electron.readCatalog('data/scenarios/');
+      const patterns = Array.isArray(patternsCatalog)
+        ? await Promise.all(patternsCatalog.map(readPatternMeta))
+        : EMPTY_CATALOGS.patterns;
+      setFinder((prev) => ({
+        ...prev,
+        patterns,
+        costumes: Array.isArray(costumes) ? costumes : EMPTY_CATALOGS.costumes,
+        music: Array.isArray(music) ? music : EMPTY_CATALOGS.music,
+        scenarios: Array.isArray(scenarios)
+          ? scenarios
+          : EMPTY_CATALOGS.scenarios,
+      }));
+    } catch (error) {
+      toast({
+        title: 'Не удалось обновить каталоги',
+        description: String(error),
+        status: 'error',
+        duration: 2500,
+      });
+    }
+  }, [readPatternMeta, setFinder, toast]);
 
   useEffect(() => {
-    fetchAll()
-  }, [])
+    refreshCatalogs();
+  }, [refreshCatalogs]);
 
   return (
     <Box>
-      <Button bgColor='#ffffffba'
-        colorScheme='blue'
-        variant='outline'
-        leftIcon={<RepeatIcon />}
-        onClick={fetchAll}
-      >
-        Reload
-      </Button>
+      <HStack spacing={2}>
+        <Button
+          variant="outline"
+          leftIcon={<RepeatIcon />}
+          onClick={refreshCatalogs}
+        >
+          Обновить каталоги
+        </Button>
+        <Text fontSize="xs" color="slate.600">
+          Сценарии, паттерны, костюмы, музыка
+        </Text>
+      </HStack>
     </Box>
-  )
+  );
 }
 
-export default Finder
+export default Finder;

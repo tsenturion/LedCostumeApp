@@ -1,43 +1,40 @@
-/*
- * @NOTE: Prepend a `~` to css file paths that are in your node_modules
- *        See https://github.com/webpack-contrib/sass-loader#imports
- */
-.body {
+* {
+  box-sizing: border-box;
+}
+
+#root {
   position: relative;
-  height: 100vh;
-  background: linear-gradient(
-    200deg,
-    #34495e 0%,
-    #11466a 50%,
-    #3f5057 100%
-);
-
-  font-family: sans-serif;
-  /* overflow-y: hidden; */
-  display: block;
-  justify-content: center;
-  align-items: center;
 }
 
-li {
-  list-style: none;
+.app-shell {
+  min-height: 100%;
+  padding: 16px;
+  position: relative;
 }
 
-a {
-  text-decoration: none;
-  height: fit-content;
-  width: fit-content;
-  margin: 10px;
+.app-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(rgba(63, 125, 219, 0.08) 1px, transparent 1px),
+    radial-gradient(rgba(92, 114, 136, 0.06) 1px, transparent 1px);
+  background-size:
+    38px 38px,
+    22px 22px;
+  background-position:
+    0 0,
+    12px 12px;
+  mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.56),
+    rgba(0, 0, 0, 0.16)
+  );
 }
 
-a:hover {
-  opacity: 1;
-  text-decoration: none;
-}
-
-.Hello {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  margin: 20px 0;
+.costumeViewerCanvasHolder canvas,
+#costumeCanvas {
+  border-radius: 14px;
+  border: 1px solid rgba(98, 120, 145, 0.34);
 }

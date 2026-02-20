@@ -1,267 +1,362 @@
-import React, { useEffect, useRef, useState } from 'react'
-import WaveSurfer from 'wavesurfer.js'
-import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js'
-import Minimap from 'wavesurfer.js/dist/plugins/minimap.esm.js'
-import { DataSet, Timeline } from 'vis-timeline/standalone'
-import 'vis-timeline/styles/vis-timeline-graph2d.min.css'
-import { moment } from 'vis-timeline/standalone'
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import WaveSurfer from 'wavesurfer.js';
+import { DataSet, Timeline } from 'vis-timeline/standalone';
+import 'vis-timeline/styles/vis-timeline-graph2d.min.css';
 
 import {
   Box,
-  Flex,
+  Button,
   Checkbox,
+  Flex,
   FormControl,
   FormLabel,
+  IconButton,
   Input,
-  Button,
-  useToast,
-  IconButton
-} from '@chakra-ui/react'
+  Text,
+} from '@chakra-ui/react';
+import { RepeatIcon } from '@chakra-ui/icons';
 
-import { darkenColor, toMS, genUID } from './../../utils'
-import { RepeatIcon } from '@chakra-ui/icons'
-const AudioTimeline = ({
+import { darkenColor, genUID, toMS } from '../../utils';
+
+const VIS_STYLES = `
+.vis-timeline.vis-bottom.vis-ltr {
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.35);
+  background-color: #212833;
+}
+.vis-labelset .vis-label {
+  color: #d7dde7;
+  border-color: rgba(148, 163, 184, 0.28);
+}
+.vis-text {
+  color: #d7dde7 !important;
+}
+.vis-item .vis-delete {
+  right: -15px;
+  width: 15px;
+  height: 100%;
+}
+.vis-item .vis-delete:after,
+.vis-item .vis-delete-rtl:after {
+  content: "×";
+  color: #f87171;
+  font-family: Arial, sans-serif;
+  font-size: 15px;
+  font-weight: bold;
+}
+`;
+
+const toMsSafe = (value) => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+
+  try {
+    return toMS(value);
+  } catch (_error) {
+    return 0;
+  }
+};
+
+const TIMELINE_MIN_WINDOW_MS = 200;
+const TIMELINE_MAX_WINDOW_MS = 30 * 60 * 1000;
+
+const clampWindow = (start, end, minBound, maxBound) => {
+  let nextStart = start;
+  let nextEnd = end;
+  const minValue = Math.min(minBound, maxBound);
+  const maxValue = Math.max(minBound, maxBound);
+  const span = Math.max(1, nextEnd - nextStart);
+
+  if (span >= maxValue - minValue) {
+    return {
+      start: minValue,
+      end: maxValue,
+    };
+  }
+
+  if (nextStart < minValue) {
+    nextEnd += minValue - nextStart;
+    nextStart = minValue;
+  }
+
+  if (nextEnd > maxValue) {
+    nextStart -= nextEnd - maxValue;
+    nextEnd = maxValue;
+  }
+
+  if (nextStart < minValue) {
+    nextStart = minValue;
+  }
+
+  if (nextEnd > maxValue) {
+    nextEnd = maxValue;
+  }
+
+  return {
+    start: nextStart,
+    end: nextEnd,
+  };
+};
+
+function AudioTimeline({
   audioFile,
-  initialItems,
-  initialGroups,
+  initialItems = [],
+  initialGroups = [],
   selection,
   onChangeSelection,
   pattern,
   updatePattern,
-  updateCurrentTime
-}) => {
-  const patternRef = useRef(pattern)
-  const waveSurferRef = useRef(null)
-  const timelineRef = useRef(null)
-  const [timeline, setTimeline] = useState(null)
-  let [items] = useState(new DataSet(initialItems))
-  const [groups] = useState(new DataSet(initialGroups))
-  const [isPlaying, setIsPlaying] = useState(false)
-  const [showForm, setShowForm] = useState(false)
+  updateCurrentTime,
+  showAllGroups,
+  onShowAllGroupsChange,
+}) {
+  const patternRef = useRef(pattern);
+  const waveSurferRef = useRef(null);
+  const timelineHostRef = useRef(null);
+  const waveformHostRef = useRef(null);
+  const timelineRef = useRef(null);
+  const [timeline, setTimeline] = useState(null);
+  const [items] = useState(() => new DataSet(initialItems));
+  const [groups] = useState(() => new DataSet(initialGroups));
+  const [showForm, setShowForm] = useState(false);
   const [markerDetails, setMarkerDetails] = useState({
     start: 0,
     end: 0,
-    color: '#FFFFFF'
-  })
-  const [zoomValue, setZoomValue] = useState(20)
-  const [isAllGroups, setAllGroups] = useState(false)
-  const [trackDurationMs, setTrackDurationMs] = useState(10 * 60 * 1000) // Продолжительность трека в миллисекундах
-  const visStyles = `
-  .vis-timeline.vis-bottom.vis-ltr {
-    border-radius: 10px;
-    box-shadow: 0 2px 10px rgba(0,0,0,0.4);
-    background-color: #2a2a2a;
-  }
-  .vis-labelset .vis-label {
-    color: #bababa;
-  }
-  .vis-text {
-    color: #bababa !important;
-  }
-  .vis-item .vis-delete {
-      right: -15px;
-      width: 15px;
-      height: 100%;
-  }
-  .vis-item .vis-delete:after, .vis-item .vis-delete-rtl:after {
-    content: "×";
-    color: red;
-    font-family: arial, sans-serif;
-    font-size: 15px;
-    font-weight: bold;
-    -webkit-transition: color 0.2s linear;
-    -moz-transition: color 0.2s linear;
-    -ms-transition: color 0.2s linear;
-    -o-transition: color 0.2s linear;
-    transition: color 0.2s linear;
-}
-  `
-  const onChangeItems = (items_dataset, changed_item) => {
-    const newPattern = { ...pattern }
-    const seq_index = newPattern.seqs.findIndex(e => e.id == changed_item.group)
-    const itemsArray = items_dataset.get({ returnType: 'Array' })
+    color: '#FFFFFF',
+    itemId: null,
+    item: null,
+  });
+  const zoomRef = useRef(20);
+  const [isAllGroups, setAllGroups] = useState(
+    typeof showAllGroups === 'boolean' ? showAllGroups : true,
+  );
+  const [trackDurationMs, setTrackDurationMs] = useState(10 * 60 * 1000);
+  const waveReadyRef = useRef(false);
+  const lastPushTimeRef = useRef(-1);
+  const lastCenterMoveRef = useRef(-1);
+  const lastCustomTimeRef = useRef(-1);
+  const timelinePanStateRef = useRef(null);
 
-    if (seq_index >= 0) {
-      newPattern.seqs[seq_index].sequence = itemsArray
-        .filter(x => x.group == changed_item.group)
-        .map(x => {
-          return { start: x.start, end: x.end, color: x.className }
-        })
-      console.log('New pattern', newPattern)
-      updatePattern(newPattern)
-    } else {
-    }
-  }
+  const onChangeItems = useCallback(
+    (itemsDataset, changedItem) => {
+      const basePattern =
+        patternRef.current && Array.isArray(patternRef.current.seqs)
+          ? patternRef.current
+          : { seqs: [] };
+      const nextPattern = {
+        ...basePattern,
+        seqs: [...basePattern.seqs],
+      };
+
+      const seqIndex = nextPattern.seqs.findIndex(
+        (entry) => String(entry.id) === String(changedItem.group),
+      );
+      if (seqIndex < 0) {
+        return;
+      }
+
+      const itemsArray = itemsDataset.get({ returnType: 'Array' });
+      nextPattern.seqs[seqIndex] = {
+        ...nextPattern.seqs[seqIndex],
+        sequence: itemsArray
+          .filter((entry) => String(entry.group) === String(changedItem.group))
+          .sort((left, right) => toMsSafe(left.start) - toMsSafe(right.start))
+          .map((entry) => ({
+            start: toMsSafe(entry.start),
+            end: toMsSafe(entry.end),
+            color: entry.className,
+          })),
+      };
+
+      updatePattern(nextPattern);
+    },
+    [updatePattern],
+  );
 
   useEffect(() => {
-    if (!selection || selection.length === 0) {
-      if (isAllGroups) {
-        selection = []
-      } else {
-        return
-      }
+    if (typeof showAllGroups === 'boolean') {
+      setAllGroups(showAllGroups);
+    }
+  }, [showAllGroups]);
+
+  useEffect(() => {
+    const safePattern =
+      pattern && Array.isArray(pattern.seqs) ? pattern : { seqs: [] };
+    const selectedLeds = Array.isArray(selection) ? selection : [];
+
+    if (!selectedLeds.length && !isAllGroups) {
+      items.clear();
+      groups.clear();
+      timeline?.redraw();
+      return;
     }
 
-    const gSelectionSet = new Set(selection)
-    const selectionSet = new Set(selection)
-    const newData = []
-    items.clear()
-    groups.clear()
+    const selectedSet = new Set(selectedLeds);
+    const unusedSelection = new Set(selectedLeds);
+    const nextItems = [];
 
-    pattern.seqs.forEach(seq => {
-      const seqLedsSet = new Set(seq.leds)
-      const intersects = seq.leds.some(led => selectionSet.has(led))
-      if (!intersects && !isAllGroups) return
+    items.clear();
+    groups.clear();
 
-      seq.leds.forEach(x => gSelectionSet.delete(x))
+    safePattern.seqs.forEach((seq) => {
+      const leds = Array.isArray(seq.leds) ? seq.leds : [];
+      const sequence = Array.isArray(seq.sequence) ? seq.sequence : [];
+      const intersects = leds.some((ledId) => selectedSet.has(ledId));
 
-      const gp = {
+      if (!isAllGroups && !intersects) {
+        return;
+      }
+
+      leds.forEach((ledId) => unusedSelection.delete(ledId));
+
+      const group = {
         id: seq.id,
         content: `SEQ_${seq.id}`,
-        value: seq.leds
-      }
-      groups.add(gp)
+        value: leds,
+      };
+      groups.add(group);
 
-      seq.sequence.forEach((item, i) => {
-        newData.push({
-          id: `${seq.id}-${i}`,
+      sequence.forEach((entry, index) => {
+        const start = toMsSafe(entry.start);
+        const end = Math.max(start + 1, toMsSafe(entry.end));
+        const color = String(entry.color || '#FFFFFF');
+
+        nextItems.push({
+          id: `${seq.id}-${index}`,
           content: '',
-          start: toMS(item.start),
-          end: toMS(item.end),
-          className: item.color,
-          group: gp.id,
-          style: `background-color: ${item.color}; border-color: ${darkenColor(
-            item.color
-          )};`
-        })
-      })
-    })
+          start,
+          end,
+          className: color,
+          group: group.id,
+          style: `background-color: ${color}; border-color: ${darkenColor(color)};`,
+        });
+      });
+    });
 
-    // Проверяем, остались ли неиспользованные элементы
-    if (gSelectionSet.size > 0) {
+    if (!isAllGroups && unusedSelection.size > 0 && selectedLeds.length > 0) {
       groups.add({
         id: '?',
-        content: 'SEQ_?',
-        value: Array.from(selection)
-      })
+        content: 'LEDS_GROUP',
+        value: selectedLeds,
+      });
     }
-    items.update(newData)
 
-    timeline?.redraw()
-  }, [selection, pattern, isAllGroups])
-
-  useEffect(() => {
-    patternRef.current = pattern
-  }, [pattern])
+    items.update(nextItems);
+    timeline?.redraw();
+  }, [selection, pattern, isAllGroups, groups, items, timeline]);
 
   useEffect(() => {
-    // Инициализация WaveSurfer с плагинами
-    waveSurferRef.current = WaveSurfer.create({
-      container: '#waveform',
-      height: 70,
+    patternRef.current = pattern;
+  }, [pattern]);
+
+  useEffect(() => {
+    const host = waveformHostRef.current;
+    if (!host) {
+      return undefined;
+    }
+
+    waveReadyRef.current = false;
+    const waveSurfer = WaveSurfer.create({
+      container: host,
+      height: 74,
       dragToSeek: true,
-      waveColor: '#ff4e00',
-      progressColor: '#dd5e98',
-      cursorColor: '#ddd5e9',
+      waveColor: '#ff7f50',
+      progressColor: '#ff4d4f',
+      cursorColor: '#dbeafe',
       autoCenter: true,
       cursorWidth: 2,
       autoScroll: true,
       barWidth: 1,
       hideScrollbar: true,
       responsive: true,
-      minPxPerSec: zoomValue,
-      plugins: [
-        TimelinePlugin.create(),
-        Minimap.create({ height: 20, waveColor: '#ddd', progressColor: '#999' })
-      ]
-    })
+      minPxPerSec: zoomRef.current,
+    });
 
-    // Загрузка аудиофайла
-    if (audioFile) {
-      const audioBlob = new Blob([audioFile.data], { type: 'audio/mp3' })
-      waveSurferRef.current.loadBlob(audioBlob)
-    }
+    waveSurferRef.current = waveSurfer;
 
-    // Обработчик клавиши пробела
-    const handleKeyDown = e => {
-      if (e.key === ' ') {
-        e.preventDefault();
-        setShowForm(false)
-        waveSurferRef.current.playPause()
-      }
+    if (audioFile?.data) {
+      const audioBlob = new Blob([audioFile.data], { type: 'audio/mpeg' });
+      waveSurfer.loadBlob(audioBlob);
     }
 
     const onReady = () => {
-      const duration = waveSurferRef.current.getDuration() * 1000 // Длительность в миллисекундах
-      setTrackDurationMs(duration)
-    }
-    // Устанавливаем длительность после загрузки
-    waveSurferRef.current.on('ready', onReady)
+      waveReadyRef.current = true;
+      const duration = waveSurfer.getDuration();
+      if (Number.isFinite(duration) && duration > 0) {
+        setTrackDurationMs(duration * 1000);
+      }
+    };
 
-    document.addEventListener('keydown', handleKeyDown)
-    // Добавление обработчика события прокрутки
-    const handleZoomScrollChange = event => {
+    const handleKeyDown = (event) => {
+      if (event.key !== ' ') {
+        return;
+      }
+      event.preventDefault();
+      setShowForm(false);
+      if (waveReadyRef.current) {
+        waveSurfer.playPause();
+      }
+    };
+
+    const handleZoomScrollChange = (event) => {
       if (!event.altKey) {
-        return
+        return;
       }
-      event.preventDefault()
 
-      const waveform = document.getElementById('waveform')
-      const czoom = waveform.getAttribute('zoomValue') || zoomValue
-      const currentZoomValue = parseFloat(czoom)
+      event.preventDefault();
 
-      // Рассчитываем координаты курсора относительно элемента
-      const rect = waveform.getBoundingClientRect()
-      const cursorX = event.clientX - rect.left // X координата курсора относительно waveform
+      if (!waveReadyRef.current || !waveSurferRef.current) {
+        return;
+      }
 
-      // Определение текущего видимого диапазона
-      const scrollParent = waveform.querySelector('.canvases')
+      const duration = waveSurferRef.current.getDuration();
+      if (!Number.isFinite(duration) || duration <= 0) {
+        return;
+      }
 
-      const visibleWidth = rect.width
-      const totalWidth = 2000
-      let scrollLeft = 0
-
-      // Относительное положение курсора в видимой области
-      const relativeCursorPos = (cursorX + scrollLeft) / totalWidth
-
-      const newZoomValue = Math.min(
+      const currentZoom = Number(host.dataset.zoomValue || zoomRef.current);
+      const nextZoom = Math.min(
         500,
-        Math.max(0, currentZoomValue + event.deltaY * 0.01)
-      )
+        Math.max(0, currentZoom + event.deltaY * 0.01),
+      );
 
-      // Зум относительно позиции курсора
-      if (waveSurferRef.current) {
-        waveSurferRef.current.zoom(newZoomValue)
-        // Перемещаем скролл так, чтобы курсор оставался на том же месте
-        const newScrollLeft =
-          relativeCursorPos *
-            newZoomValue *
-            waveSurferRef.current.getDuration() -
-          cursorX
-        // scrollParent.scrollLeft = newScrollLeft
-      }
-      waveform.setAttribute('zoomValue', newZoomValue)
-    }
-    document
-      .getElementById('waveform')
-      .addEventListener('wheel', handleZoomScrollChange)
+      waveSurferRef.current.zoom(nextZoom);
+      host.dataset.zoomValue = String(nextZoom);
+      zoomRef.current = nextZoom;
+    };
+
+    waveSurfer.on('ready', onReady);
+    document.addEventListener('keydown', handleKeyDown);
+    host.addEventListener('wheel', handleZoomScrollChange, { passive: false });
 
     return () => {
-      document.removeEventListener('keydown', handleKeyDown)
-      document
-        .getElementById('waveform')
-        ?.removeEventListener('wheel', handleZoomScrollChange)
-      waveSurferRef.current.destroy()
-    }
-  }, [audioFile])
+      waveSurfer.un('ready', onReady);
+      document.removeEventListener('keydown', handleKeyDown);
+      host.removeEventListener('wheel', handleZoomScrollChange);
+      waveReadyRef.current = false;
+      waveSurfer.destroy();
+      if (waveSurferRef.current === waveSurfer) {
+        waveSurferRef.current = null;
+      }
+    };
+  }, [audioFile?.data]);
 
-  // Инициализация и синхронизация таймлайна
   useEffect(() => {
-    const tm_options = {
+    const host = timelineHostRef.current;
+    if (!host) {
+      return undefined;
+    }
+
+    const options = {
       editable: {
         add: false,
         updateTime: true,
-        remove: true
+        remove: true,
       },
       clickToUse: false,
       horizontalScroll: true,
@@ -275,39 +370,32 @@ const AudioTimeline = ({
       selectable: true,
       multiselect: false,
       autoResize: true,
-      snap: date => date,
+      snap: (date) => date,
       onMove: (item, callback) => {
-        callback(item)
-        items.update(item)
-        onChangeItems(items, item)
+        callback(item);
+        items.update(item);
+        onChangeItems(items, item);
       },
       onRemove: (item, callback) => {
-        callback(item)
-        items.remove(item.id)
-        onChangeItems(items, item)
+        callback(item);
+        items.remove(item.id);
+        onChangeItems(items, item);
       },
       onMoving: (item, callback) => {
-        setMarkerDetails({
-          item: { ...item },
-          color: item.className ?? '#FFFFFF',
-          itemID: item.id,
-          start: toMS(item.start),
-          end: toMS(item.end)
-        })
-        callback(item)
+        callback(item);
       },
       start: new Date(0),
       min: new Date(0),
       max: trackDurationMs,
-      end: trackDurationMs, // Пример - 10 минут в миллисекундах
-      timeAxis: { scale: 'minute', step: 1 / 6 }, // Шкала в минутах
+      end: trackDurationMs,
+      timeAxis: { scale: 'minute', step: 1 / 6 },
       format: {
         minorLabels: {
           second: 'mm:ss',
           minute: 'mm:ss',
           hour: 'mm:ss',
           weekday: 'mm:ss',
-          day: 'mm:ss'
+          day: 'mm:ss',
         },
         majorLabels: {
           second: 'mm:ss:SSS',
@@ -315,261 +403,454 @@ const AudioTimeline = ({
           hour: 'mm:ss:SSS',
           weekday: 'mm:ss:SSS',
           day: 'mm:ss:SSS',
-          week: 'mm:ss:SSS'
-        }
-      }
-    }
+          week: 'mm:ss:SSS',
+        },
+      },
+    };
 
-    const newTimeline = new Timeline(
-      timelineRef.current,
-      items,
-      groups,
-      tm_options
-    )
+    const newTimeline = new Timeline(host, items, groups, options);
 
     const updateTimeline = () => {
-      const currentTimeMs = waveSurferRef.current.getCurrentTime() * 1000
-      newTimeline.moveTo(currentTimeMs, {
-        animation: { duration: 300, easingFunction: 'easeInOutQuad' }
-      })
-      try {
-        newTimeline?.setCustomTime(currentTimeMs, 'currentTime')
-        updateCurrentTime(currentTimeMs)
-      } catch (e) {
-        console.log('not initialized', e)
+      if (!waveSurferRef.current || !waveReadyRef.current) {
+        return;
       }
-    }
 
-    const onSelectMarker = props => {
+      const currentTimeMs = waveSurferRef.current.getCurrentTime() * 1000;
+      if (Math.abs(currentTimeMs - lastCenterMoveRef.current) >= 300) {
+        newTimeline.moveTo(currentTimeMs);
+        lastCenterMoveRef.current = currentTimeMs;
+      }
+      if (Math.abs(currentTimeMs - lastCustomTimeRef.current) >= 60) {
+        newTimeline.setCustomTime(currentTimeMs, 'currentTime');
+        lastCustomTimeRef.current = currentTimeMs;
+      }
+      if (Math.abs(currentTimeMs - lastPushTimeRef.current) >= 100) {
+        updateCurrentTime(currentTimeMs);
+        lastPushTimeRef.current = currentTimeMs;
+      }
+    };
+
+    const onSelectMarker = (props) => {
       if (props.items.length > 0) {
-        const itemId = props.items[0]
+        const itemId = props.items[0];
+        const item = items.get(itemId);
 
-        const item = items.get(itemId)
-        console.log(item)
         setMarkerDetails({
           item: { ...item },
-          itemId: itemId,
-          start: toMS(item.start),
-          end: toMS(item.end),
-          color: item.className || '#FFFFFF' // Указываем стандартный класс или белый цвет
-        })
-        setShowForm(true)
-        const seq_index = patternRef.current.seqs.findIndex(
-          x => x.id == item.group
-        )
-        console.log(seq_index, item.group, patternRef.current.seqs)
-        if (seq_index >= 0) {
-          onChangeSelection(patternRef.current.seqs[seq_index].leds)
-        } else {
+          itemId,
+          start: toMsSafe(item.start),
+          end: toMsSafe(item.end),
+          color: item.className || '#FFFFFF',
+        });
+        setShowForm(true);
+
+        const safePattern =
+          patternRef.current && Array.isArray(patternRef.current.seqs)
+            ? patternRef.current
+            : { seqs: [] };
+        const seqIndex = safePattern.seqs.findIndex(
+          (entry) => String(entry.id) === String(item.group),
+        );
+
+        if (seqIndex >= 0) {
+          onChangeSelection(safePattern.seqs[seqIndex].leds);
         }
       } else {
-        setShowForm(false)
+        setShowForm(false);
       }
+    };
+
+    const onTimeChange = (event) => {
+      if (!waveSurferRef.current || !waveReadyRef.current) {
+        return;
+      }
+
+      const nextTime = toMsSafe(event.time);
+      waveSurferRef.current.setTime(nextTime / 1000);
+      updateCurrentTime(nextTime);
+      lastPushTimeRef.current = nextTime;
+      lastCustomTimeRef.current = nextTime;
+    };
+
+    const waveSurfer = waveSurferRef.current;
+    if (waveSurfer) {
+      waveSurfer.on('audioprocess', updateTimeline);
+      waveSurfer.on('seek', updateTimeline);
+      waveSurfer.on('drag', updateTimeline);
+      waveSurfer.on('timeupdate', updateTimeline);
+      waveSurfer.on('click', updateTimeline);
     }
 
-    // Синхронизация аудио при перемещении метки на таймлайне
-    const onTimeChange = event => {
-      const newTimeSec = event.time / 1000
-      waveSurferRef.current.setTime(newTimeSec)
-      updateCurrentTime(event.time)
-    }
+    newTimeline.on('select', onSelectMarker);
+    newTimeline.on('timechange', onTimeChange);
+    newTimeline.addCustomTime(0, 'currentTime');
 
-    // Синхронизация таймлайна с аудио
-    waveSurferRef.current.on('audioprocess', updateTimeline)
-    waveSurferRef.current.on('seek', updateTimeline)
-    waveSurferRef.current.on('drag', updateTimeline)
-    waveSurferRef.current.on('timeupdate', updateTimeline)
-    waveSurferRef.current.on('click', updateTimeline)
-
-    newTimeline.on('select', onSelectMarker)
-    newTimeline.on('timechange', onTimeChange)
-
-    newTimeline.addCustomTime(0, 'currentTime') // Установка начального времени
-    setTimeline(newTimeline)
+    timelineRef.current = newTimeline;
+    setTimeline(newTimeline);
 
     return () => {
-      newTimeline.off('select', onSelectMarker)
-      newTimeline.off('timechange', onTimeChange)
-      newTimeline.destroy()
-    }
-  }, [items, groups, trackDurationMs])
+      if (waveSurfer) {
+        waveSurfer.un('audioprocess', updateTimeline);
+        waveSurfer.un('seek', updateTimeline);
+        waveSurfer.un('drag', updateTimeline);
+        waveSurfer.un('timeupdate', updateTimeline);
+        waveSurfer.un('click', updateTimeline);
+      }
+
+      newTimeline.off('select', onSelectMarker);
+      newTimeline.off('timechange', onTimeChange);
+      newTimeline.destroy();
+
+      if (timelineRef.current === newTimeline) {
+        timelineRef.current = null;
+      }
+      setTimeline(null);
+    };
+  }, [
+    groups,
+    items,
+    onChangeItems,
+    onChangeSelection,
+    trackDurationMs,
+    updateCurrentTime,
+  ]);
 
   useEffect(() => {
     if (!timeline) {
-      return
+      return undefined;
     }
-    const onTimelineClick = props => {
-      if ((props.event.metaKey || props.event.ctrlKey) && props.group != null) {
-        // Добавляем маркер в место клика на 10 секунд вперед
-        const markerStartTime = props.time
-        const markerEndTime = new Date(props.time) // Добавляем 10 секунд
 
-        // Добавляем 10 секунд к текущему времени
-        markerEndTime.setSeconds(markerStartTime.getSeconds() + 1)
-        const newGroupId = genUID()
+    const onTimelineClick = (props) => {
+      if ((props.event.metaKey || props.event.ctrlKey) && props.group != null) {
+        const markerStartTime = toMsSafe(props.time);
+        const markerEndTime = markerStartTime + 1000;
+        const newGroupId = genUID();
+        const selectedLeds = Array.isArray(selection) ? selection : [];
+
         const item = {
           id: genUID(),
           content: '',
-          start: toMS(markerStartTime),
-          end: toMS(markerEndTime),
-          group: props.group == '?' ? newGroupId : props.group,
-          className: '#FFFFFF'
-        }
-        items.add(item)
-        const newPattern = { ...pattern }
-        const seq_index = newPattern.seqs.findIndex(e => e.id == props.group)
-        console.log(props.group, seq_index, props.group == '?')
-        const p_data = {
-          start: item.start,
-          end: item.end,
-          color: item.className
-        }
-        if (seq_index >= 0) {
-          newPattern.seqs[seq_index].sequence.push(p_data)
+          start: markerStartTime,
+          end: markerEndTime,
+          group: props.group === '?' ? newGroupId : props.group,
+          className: '#FFFFFF',
+          style: `background-color: #FFFFFF; border-color: ${darkenColor('#FFFFFF')};`,
+        };
+
+        items.add(item);
+
+        const safePattern =
+          pattern && Array.isArray(pattern.seqs) ? pattern : { seqs: [] };
+        const nextPattern = {
+          ...safePattern,
+          seqs: [...safePattern.seqs],
+        };
+
+        const seqIndex = nextPattern.seqs.findIndex(
+          (entry) => String(entry.id) === String(props.group),
+        );
+
+        const patternItem = {
+          start: markerStartTime,
+          end: markerEndTime,
+          color: item.className,
+        };
+
+        if (seqIndex >= 0) {
+          nextPattern.seqs[seqIndex] = {
+            ...nextPattern.seqs[seqIndex],
+            sequence: [
+              ...(Array.isArray(nextPattern.seqs[seqIndex].sequence)
+                ? nextPattern.seqs[seqIndex].sequence
+                : []),
+              patternItem,
+            ],
+          };
         } else {
-          newPattern.seqs.push({
-            sequence: [p_data],
-            leds: [...selection],
-            id: newGroupId
-          })
+          nextPattern.seqs.push({
+            sequence: [patternItem],
+            leds: [...selectedLeds],
+            id: newGroupId,
+          });
         }
-        console.log('New pattern', newPattern)
-        updatePattern(newPattern)
-      } else if (props.item == null && props.items == null) {
-        setShowForm(false)
-        const newTimeMSec = toMS(props.time)
-        waveSurferRef.current.setTime(newTimeMSec / 1000)
-        try {
-          timeline.setCustomTime(newTimeMSec, 'currentTime')
-          updateCurrentTime(newTimeMSec)
-        } catch (e) {
-          console.log('not initialized', e)
-        }
+
+        updatePattern(nextPattern);
+        return;
       }
-    }
-    timeline.on('click', onTimelineClick)
+
+      if (props.item == null && props.items == null) {
+        setShowForm(false);
+        const nextTime = toMsSafe(props.time);
+
+        if (waveSurferRef.current && waveReadyRef.current) {
+          waveSurferRef.current.setTime(nextTime / 1000);
+        }
+
+        timeline.setCustomTime(nextTime, 'currentTime');
+        updateCurrentTime(nextTime);
+        lastPushTimeRef.current = nextTime;
+        lastCustomTimeRef.current = nextTime;
+      }
+    };
+
+    timeline.on('click', onTimelineClick);
 
     return () => {
-      timeline.off('click', onTimelineClick)
-    }
-  }, [selection, timeline, pattern])
+      timeline.off('click', onTimelineClick);
+    };
+  }, [items, pattern, selection, timeline, updateCurrentTime, updatePattern]);
 
   useEffect(() => {
-    const itemId = markerDetails.itemId
-
-    console.log(markerDetails.color, darkenColor(markerDetails.color))
-    items.update({
-      id: itemId,
-      start: toMS(markerDetails.start),
-      className: markerDetails.color,
-      end: toMS(markerDetails.end),
-      style: `background-color: ${
-        markerDetails.color
-      }; border-color: ${darkenColor(markerDetails.color)};` // предполагается, что `className` используется для управления цветом
-    })
-    if (markerDetails.hard) {
-      onChangeItems(items, markerDetails.item)
-      setMarkerDetails({ ...markerDetails, hard: false })
+    if (!timeline || !timelineHostRef.current) {
+      return undefined;
     }
 
-    timeline?.redraw()
-  }, [markerDetails])
+    const host = timelineHostRef.current;
+    const maxBound = Math.max(trackDurationMs, TIMELINE_MIN_WINDOW_MS);
 
-  const togglePlay = () => {
-    setIsPlaying(!isPlaying)
-    waveSurferRef.current.playPause()
-  }
+    const handleTimelineWheel = (event) => {
+      event.preventDefault();
+
+      const range = timeline.getWindow();
+      const currentStart = toMsSafe(range.start);
+      const currentEnd = toMsSafe(range.end);
+      const currentSpan = Math.max(1, currentEnd - currentStart);
+      const zoomScale = event.deltaY < 0 ? 0.82 : 1.22;
+      const desiredSpan = Math.max(
+        TIMELINE_MIN_WINDOW_MS,
+        Math.min(TIMELINE_MAX_WINDOW_MS, currentSpan * zoomScale),
+      );
+      const hostRect = host.getBoundingClientRect();
+      const hostWidth = Math.max(1, hostRect.width);
+      const cursorRatio = Math.min(
+        1,
+        Math.max(0, (event.clientX - hostRect.left) / hostWidth),
+      );
+      const anchorTime = currentStart + currentSpan * cursorRatio;
+
+      const nextStart = anchorTime - desiredSpan * cursorRatio;
+      const nextEnd = nextStart + desiredSpan;
+      const bounded = clampWindow(nextStart, nextEnd, 0, maxBound);
+      timeline.setWindow(bounded.start, bounded.end, { animation: false });
+    };
+
+    const stopPan = () => {
+      timelinePanStateRef.current = null;
+      host.style.cursor = 'default';
+    };
+
+    const handleTimelineMouseDown = (event) => {
+      if (event.button !== 1) {
+        return;
+      }
+
+      event.preventDefault();
+      const range = timeline.getWindow();
+      timelinePanStateRef.current = {
+        startX: event.clientX,
+        start: toMsSafe(range.start),
+        end: toMsSafe(range.end),
+      };
+      host.style.cursor = 'grabbing';
+    };
+
+    const handleTimelineMouseMove = (event) => {
+      const panState = timelinePanStateRef.current;
+      if (!panState) {
+        return;
+      }
+
+      event.preventDefault();
+      const hostRect = host.getBoundingClientRect();
+      const hostWidth = Math.max(1, hostRect.width);
+      const currentSpan = Math.max(1, panState.end - panState.start);
+      const deltaX = event.clientX - panState.startX;
+      const deltaMs = (-deltaX / hostWidth) * currentSpan;
+      const bounded = clampWindow(
+        panState.start + deltaMs,
+        panState.end + deltaMs,
+        0,
+        maxBound,
+      );
+      timeline.setWindow(bounded.start, bounded.end, { animation: false });
+    };
+
+    const handleTimelineAuxClick = (event) => {
+      if (event.button === 1) {
+        event.preventDefault();
+      }
+    };
+
+    host.addEventListener('wheel', handleTimelineWheel, { passive: false });
+    host.addEventListener('mousedown', handleTimelineMouseDown);
+    host.addEventListener('auxclick', handleTimelineAuxClick);
+    window.addEventListener('mousemove', handleTimelineMouseMove, {
+      passive: false,
+    });
+    window.addEventListener('mouseup', stopPan);
+
+    return () => {
+      stopPan();
+      host.removeEventListener('wheel', handleTimelineWheel);
+      host.removeEventListener('mousedown', handleTimelineMouseDown);
+      host.removeEventListener('auxclick', handleTimelineAuxClick);
+      window.removeEventListener('mousemove', handleTimelineMouseMove);
+      window.removeEventListener('mouseup', stopPan);
+    };
+  }, [timeline, trackDurationMs]);
+
+  useEffect(() => {
+    if (!markerDetails?.itemId) {
+      return;
+    }
+
+    items.update({
+      id: markerDetails.itemId,
+      start: toMsSafe(markerDetails.start),
+      end: Math.max(
+        toMsSafe(markerDetails.end),
+        toMsSafe(markerDetails.start) + 1,
+      ),
+      className: markerDetails.color,
+      style: `background-color: ${
+        markerDetails.color
+      }; border-color: ${darkenColor(markerDetails.color)};`,
+    });
+
+    if (markerDetails.hard && markerDetails.item) {
+      onChangeItems(items, markerDetails.item);
+      setMarkerDetails((prev) => ({
+        ...prev,
+        hard: false,
+      }));
+    }
+
+    timeline?.redraw();
+  }, [items, markerDetails, onChangeItems, timeline]);
+
+  const hasAudioData = Boolean(audioFile?.data);
 
   return (
-    <div>
-      <div
-        id='waveform'
-        style={{ width: '100%', margin: '10px 0', height: '120px' }}
-      ></div>
-      {showForm && (
+    <Box>
+      <style>{VIS_STYLES}</style>
+      <Box
+        ref={waveformHostRef}
+        style={{ width: '100%', margin: '10px 0', minHeight: '120px' }}
+      />
+
+      {!hasAudioData && (
+        <Text fontSize="xs" color="slate.600" mb={2}>
+          Аудио не загружено. Выберите файл музыки, чтобы редактировать паттерн
+          по дорожке.
+        </Text>
+      )}
+
+      {showForm && markerDetails?.itemId != null && (
         <Box
-          padding='10px'
-          bg='white'
-          boxShadow='0 2px 10px rgba(0,0,0,0.1)'
-          borderRadius={'4px'}
-          maxWidth='580px'
-          m={'10px auto'}
+          padding="10px"
+          bg="white"
+          boxShadow="0 2px 10px rgba(0,0,0,0.1)"
+          borderRadius="4px"
+          maxWidth="640px"
+          m="10px auto"
         >
-          <Flex gap='4'>
-            <FormControl id='start-time'>
-              <FormLabel>Start time (ms):</FormLabel>
+          <Flex gap="4" flexWrap="wrap">
+            <FormControl id="start-time" minW="160px">
+              <FormLabel mb={1}>Старт (мс)</FormLabel>
               <Input
-                type='number'
-                step='1'
-                value={toMS(markerDetails.start)}
-                onChange={e => {
+                type="number"
+                step="1"
+                value={toMsSafe(markerDetails.start)}
+                onChange={(event) => {
                   setMarkerDetails({
                     ...markerDetails,
                     hard: true,
-                    start: parseInt(e.target.value, 10)
-                  })
+                    start: Number.parseInt(
+                      String(event.target.value || '0'),
+                      10,
+                    ),
+                  });
                 }}
               />
             </FormControl>
-            <FormControl id='end-time'>
-              <FormLabel>End time (ms):</FormLabel>
+
+            <FormControl id="end-time" minW="160px">
+              <FormLabel mb={1}>Конец (мс)</FormLabel>
               <Input
-                type='number'
-                step='1'
-                value={markerDetails.end}
-                onChange={e => {
+                type="number"
+                step="1"
+                value={toMsSafe(markerDetails.end)}
+                onChange={(event) => {
                   setMarkerDetails({
                     ...markerDetails,
                     hard: true,
-                    end: parseInt(e.target.value, 10)
-                  })
+                    end: Number.parseInt(String(event.target.value || '0'), 10),
+                  });
                 }}
               />
             </FormControl>
-            <FormControl id='color-picker'>
-              <FormLabel>Color:</FormLabel>
+
+            <FormControl id="color-picker" minW="160px">
+              <FormLabel mb={1}>Цвет</FormLabel>
               <Input
-                type='color'
+                type="color"
                 value={markerDetails.color}
-                onChange={e => {
+                onChange={(event) => {
                   setMarkerDetails({
                     ...markerDetails,
-                    color: e.target.value
-                  })
+                    color: event.target.value,
+                  });
                 }}
               />
             </FormControl>
-            {markerDetails.item.className != markerDetails.color && (
+
+            {markerDetails.item?.className !== markerDetails.color && (
               <IconButton
-                style={{ alignSelf: 'end' }}
-                aria-label='Update'
-                onClick={e => onChangeItems(items, markerDetails.item)}
+                alignSelf="end"
+                aria-label="Применить цвет"
+                onClick={() => onChangeItems(items, markerDetails.item)}
                 icon={<RepeatIcon />}
-              ></IconButton>
+              />
             )}
           </Flex>
         </Box>
       )}
-      {audioFile.data != null && (<>
-      <style>{visStyles}</style>
-      <Box>
+
+      <Flex alignItems="center" gap={3} mb={2}>
         <Checkbox
-          size='md'
-          colorScheme='green'
+          size="sm"
+          colorScheme="teal"
           isChecked={isAllGroups}
-          onChange={e => {
-            setAllGroups(e.target.checked)
-            onChangeSelection([...selection])
+          onChange={(event) => {
+            const nextValue = event.target.checked;
+            setAllGroups(nextValue);
+            onShowAllGroupsChange?.(nextValue);
+            onChangeSelection(Array.isArray(selection) ? [...selection] : []);
           }}
         >
-          All groups
+          Показывать все группы
         </Checkbox>
-      </Box>
-      </>)}
-      <div ref={timelineRef} style={{ display: audioFile.data == null ? "none" : "block", height: 'auto' }} />
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => {
+            setAllGroups(true);
+            onShowAllGroupsChange?.(true);
+          }}
+        >
+          Показать все
+        </Button>
+        <Text fontSize="xs" color="slate.600">
+          Колесико: масштаб таймлайна. Средняя кнопка: перемещение области.
+        </Text>
+      </Flex>
 
-    </div>
-  )
+      <div
+        ref={timelineHostRef}
+        style={{ minHeight: '180px', height: 'auto' }}
+      />
+    </Box>
+  );
 }
 
-export default AudioTimeline
+export default AudioTimeline;

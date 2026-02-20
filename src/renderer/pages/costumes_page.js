@@ -1,210 +1,323 @@
-import React, { useEffect, useRef, useState } from 'react'
-import CostumeEditor from '../components/costume_editor'
-import { Box, Button, Stack, useToast, Divider, Card, HStack, AlertDialogOverlay, AlertDialogHeader, AlertDialogBody, AlertDialogFooter,
-  AlertDialogContent,useDisclosure, AlertDialog, InputGroup, InputLeftAddon, Select } from '@chakra-ui/react'
-import AudioTimeline from '../components/audio_timeline'
-import { genUID } from '../../utils'
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Box,
+  Button,
+  Card,
+  CardBody,
+  Heading,
+  InputGroup,
+  InputLeftAddon,
+  Select,
+  Stack,
+  Text,
+  Wrap,
+  WrapItem,
+  useToast,
+} from '@chakra-ui/react';
+import CostumeEditor from '../components/costume_editor';
+import UnsavedChangesDialog from '../components/unsaved_changes_dialog';
+import useUnsavedChangesDialog from '../hooks/use_unsaved_changes_dialog';
+import { APP_DATA_FOLDERS, hasPath, normalizePath } from '../../utils';
+import {
+  buildCostumePayload,
+  createEmptyCostumeDocument,
+  EMPTY_COSTUME_FILE,
+  isCostumePayload,
+  normalizeCostumeDocument,
+} from '../services/costume_service';
+import { generateRandomCostumeDocument } from '../services/generator_service';
 
-const CostumesPage = ({finder}) => {
-  const [selectedCostume, setSelectedCostume] = useState({
-    opened: false,
-    data: [],
-    filename: null,
-    saved: true
-  })
+function CostumesPage({ finder, onCostumeDirtyChange }) {
+  const [selectedCostume, setSelectedCostume] = useState(EMPTY_COSTUME_FILE);
+  const [editorVersion, setEditorVersion] = useState(0);
+  const toast = useToast();
 
-  const { isOpen, onOpen, onClose } = useDisclosure()
-  const [pendingAction, setPendingAction] = useState(null); // State to hold the pending action
+  const hasOpenedCostume = useMemo(
+    () =>
+      selectedCostume.opened &&
+      Array.isArray(selectedCostume?.data?.template?.parts),
+    [selectedCostume.data, selectedCostume.opened],
+  );
+  const hasUnsavedCostume = useMemo(
+    () => selectedCostume.opened && !selectedCostume.saved,
+    [selectedCostume.opened, selectedCostume.saved],
+  );
 
+  const unsavedDialog = useUnsavedChangesDialog({
+    isDirty: hasUnsavedCostume,
+    defaultMessage: 'Продолжить действие и потерять несохраненные изменения?',
+  });
 
+  const runWithUnsavedCheck = useCallback(
+    (action) => {
+      unsavedDialog.requestConfirmation(action);
+    },
+    [unsavedDialog],
+  );
 
-  const handleUnsavedChanges = (action) => {
-    if (!selectedCostume.saved) {
-      setPendingAction(() => action); // Store the action as a function
-      onOpen();
-    } else {
-      action();
-    }
-  };
-
-  const confirmAction = () => {
-    if (pendingAction) {
-      pendingAction(); // Execute the pending action
-      setPendingAction(null); // Clear the pending action
-    }
-    onClose();
-  };
-
-
-  const onChangeCostume = newCostumeData => {
-    const updatedCostume = {
-      ...selectedCostume,
+  const onChangeCostume = useCallback((newCostumeData) => {
+    setSelectedCostume((prev) => ({
+      ...prev,
       data: newCostumeData,
-      saved: false
-    }
-    setSelectedCostume(updatedCostume)
-    console.log(selectedCostume)
-  }
-  const toast = useToast()
+      saved: false,
+      opened: true,
+    }));
+  }, []);
 
+  const loadCostume = useCallback(
+    async (filePath) => {
+      if (!hasPath(filePath)) {
+        return;
+      }
 
-  const loadCostume = async filePath => {
-    const readResult = await window.electron.readFile(filePath);
+      const readResult = await window.electron.readFile(filePath);
+      if (!readResult.success) {
+        toast({
+          title: 'Ошибка при открытии костюма',
+          description: String(readResult.error),
+          status: 'error',
+          duration: 2200,
+        });
+        return;
+      }
 
-    if (readResult.success) {
       try {
-        const loadCostumeData = JSON.parse(readResult.data);
+        const loadedData = JSON.parse(readResult.data);
+        if (!isCostumePayload(loadedData)) {
+          throw new Error('Неизвестная структура костюма');
+        }
+        const normalizedCostume = normalizeCostumeDocument(loadedData);
+
         setSelectedCostume({
-          ...selectedCostume,
           filename: filePath,
           opened: true,
-          data: loadCostumeData,
-          saved: true
+          data: normalizedCostume,
+          saved: true,
         });
-        toast({title: "Костюм открыт", description: filePath, status: 'info', duration: 1000});
+        setEditorVersion((prev) => prev + 1);
+        toast({
+          title: 'Костюм открыт',
+          description: filePath,
+          status: 'success',
+          duration: 1200,
+        });
       } catch (error) {
-        toast({title: "Ошибка при открытии костюма", description: `${error}`, status: 'error', duration: 2000});
+        toast({
+          title: 'Некорректный JSON костюма',
+          description: String(error),
+          status: 'error',
+          duration: 2500,
+        });
       }
-    } else {
-      toast({title: "Ошибка при открытии костюма", description: `${readResult.error}`, status: 'error', duration: 2000});
-    }
-  };
+    },
+    [toast],
+  );
 
-  const handleOpenCostume = async () => {
-    const options = {
-      title: 'Открыть костюм',
-      defaultPath: selectedCostume.filename || 'costume.json',
-      filters: [{ name: 'JSON', extensions: ['json'] }]
-    }
-    const result = await window.electron.openFile(options)
-
-    if (result.canceled || !result.filePaths.length) {
-      toast({title: "Открытие отменено пользователем", status: 'info', duration: 1000})
-      return
-    }
-
-    const filePath = result.filePaths[0]
-
-    await loadCostume(filePath)
-  }
-
-  const createCostume = () => {
-    handleUnsavedChanges(() => {
-      setSelectedCostume({ opened: true, data: [], saved: true, filename: null });
-      toast({title: "Костюм создан", status: 'info', duration: 1000});
+  const createCostume = useCallback(() => {
+    runWithUnsavedCheck(() => {
+      setSelectedCostume({
+        ...EMPTY_COSTUME_FILE,
+        opened: true,
+        data: createEmptyCostumeDocument(),
+      });
+      setEditorVersion((prev) => prev + 1);
+      toast({ title: 'Новый костюм создан', status: 'info', duration: 1000 });
     });
-  };
+  }, [runWithUnsavedCheck, toast]);
 
-  const saveCostume = async () => {
-    if (!selectedCostume || !selectedCostume.data) {
-      toast({title: "Нет данных для сохранения", status: 'error', duration: 2000})
-      return
+  const generateCostume = useCallback(() => {
+    runWithUnsavedCheck(() => {
+      const generatedCostume = generateRandomCostumeDocument();
+      setSelectedCostume((prev) => ({
+        ...prev,
+        opened: true,
+        saved: false,
+        data: generatedCostume,
+      }));
+      setEditorVersion((prev) => prev + 1);
+      toast({
+        title: 'Шаблон костюма сгенерирован',
+        description: 'Проверьте результат и сохраните файл',
+        status: 'success',
+        duration: 1500,
+      });
+    });
+  }, [runWithUnsavedCheck, toast]);
+
+  const saveCostume = useCallback(async () => {
+    if (!hasOpenedCostume) {
+      toast({
+        title: 'Нет данных для сохранения',
+        status: 'error',
+        duration: 1800,
+      });
+      return;
     }
 
-    const options = {
+    const dialogResult = await window.electron.saveFile({
       title: 'Сохранить костюм',
-      defaultPath: selectedCostume.filename || 'costume.json',
-      filters: [{ name: 'JSON', extensions: ['json'] }]
+      defaultPath:
+        selectedCostume.filename || `${APP_DATA_FOLDERS.costumes}/costume.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+
+    if (dialogResult.canceled || !dialogResult.filePath) {
+      toast({ title: 'Сохранение отменено', status: 'info', duration: 1000 });
+      return;
     }
 
-    const result = await window.electron.saveFile(options)
+    const payload = JSON.stringify(
+      buildCostumePayload(selectedCostume.data),
+      null,
+      2,
+    );
+    const writeResult = await window.electron.writeFile(
+      dialogResult.filePath,
+      payload,
+    );
 
-    if (result.canceled || !result.filePath) {
-      toast({title: "Сохранение отменено пользователем", status: 'info', duration: 1000})
-      return
+    if (!writeResult.success) {
+      toast({
+        title: 'Ошибка при сохранении',
+        description: String(writeResult.error),
+        status: 'error',
+        duration: 2200,
+      });
+      return;
     }
 
-    const filePath = result.filePath
-    const dataToSave = JSON.stringify(selectedCostume.data, null, 2)
+    setSelectedCostume((prev) => ({
+      ...prev,
+      filename: dialogResult.filePath,
+      saved: true,
+    }));
 
-    const writeResult = await window.electron.writeFile(filePath, dataToSave)
+    toast({
+      title: 'Костюм сохранен',
+      description: dialogResult.filePath,
+      status: 'success',
+      duration: 1500,
+    });
+  }, [hasOpenedCostume, selectedCostume.data, selectedCostume.filename, toast]);
 
-    if (writeResult.success) {
-      toast({title: "Костюм сохранён!", description: filePath, status: 'success', duration: 2000})
-      const updatedCostume = {
-        ...selectedCostume,
-        filename: filePath,
-        saved: true
+  const closeCostume = useCallback(() => {
+    runWithUnsavedCheck(() => {
+      setSelectedCostume(EMPTY_COSTUME_FILE);
+      setEditorVersion((prev) => prev + 1);
+    });
+  }, [runWithUnsavedCheck]);
+
+  useEffect(() => {
+    if (onCostumeDirtyChange) {
+      onCostumeDirtyChange(hasUnsavedCostume);
+    }
+  }, [hasUnsavedCostume, onCostumeDirtyChange]);
+
+  useEffect(
+    () => () => {
+      if (onCostumeDirtyChange) {
+        onCostumeDirtyChange(false);
       }
-      setSelectedCostume(updatedCostume)
-    } else {
-      console.error('Ошибка при сохранении файла:', writeResult.error)
-    }
-  }
-
+    },
+    [onCostumeDirtyChange],
+  );
 
   return (
-    <Box>
-      <AlertDialog
-        isOpen={isOpen}
-        onClose={onClose}
-      >
-        <AlertDialogOverlay>
-          <AlertDialogContent>
-            <AlertDialogHeader fontSize='lg' fontWeight='bold'>
-              Текущая работа не сохранена
-            </AlertDialogHeader>
+    <Stack spacing={4}>
+      <UnsavedChangesDialog
+        isOpen={unsavedDialog.isOpen}
+        title="Текущая работа не сохранена"
+        message={unsavedDialog.message}
+        onConfirm={unsavedDialog.confirm}
+        onCancel={unsavedDialog.cancel}
+      />
 
-            <AlertDialogBody>
-              Вы уверены что хотите так сделать? Назад дороги не будет...
-            </AlertDialogBody>
+      <Card>
+        <CardBody>
+          <Stack spacing={3}>
+            <Box>
+              <Heading size="sm">Редактор костюмов</Heading>
+              <Text fontSize="sm" color="slate.600">
+                Сначала настройте шаблон костюма, затем порты и расположение
+                светодиодов на развертке
+              </Text>
+            </Box>
 
-            <AlertDialogFooter>
-              <Button onClick={onClose}>
-                Нет
-              </Button>
-              <Button colorScheme='red' onClick={confirmAction} ml={3}>
-                Да, уверен
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
-      </AlertDialog>
-      <Box my={2} display='inline' alignItems='center' justifyContent='left'>
-        <Button colorScheme='teal' size='sm' m={1} onClick={createCostume}>
-          📄 Новый костюм
-        </Button>
-        {/* <Button colorScheme='teal' size='sm' m={1} onClick={handleOpenCostume}>
-          📂 Открыть костюм
-        </Button> */}
-        {selectedCostume.data.length > 0 && (
-          <Button colorScheme='teal' size='sm' m={1} onClick={saveCostume}>
-            💾 Сохранить костюм
-          </Button>
-        )}
-        <InputGroup display={'inline-flex'} w={'auto'} size='sm'>
-          <InputLeftAddon>Открыть костюм</InputLeftAddon>
-          <Select
-            bgColor={'white'}
-            placeholder='---'
-            maxW={400}
-            value={selectedCostume.filename}
-            onChange={(e) => {
-              const filePath = e.target.value;
-              handleUnsavedChanges(() => {loadCostume(filePath)});
-            }}
-            size='sm'
-          >
-            {finder.costumes.map(x => (
-              <option key={x.filePath} value={x.filePath}>
-                {x.name}
-              </option>
-            ))}
-          </Select>
-        </InputGroup>
-      </Box>
+            <Wrap spacing={2}>
+              <WrapItem>
+                <Button onClick={createCostume}>Новый костюм</Button>
+              </WrapItem>
+              <WrapItem>
+                <Button variant="outline" onClick={generateCostume}>
+                  Сгенерировать шаблон
+                </Button>
+              </WrapItem>
+              {hasOpenedCostume && (
+                <WrapItem>
+                  <Button onClick={saveCostume}>Сохранить костюм</Button>
+                </WrapItem>
+              )}
+              {hasOpenedCostume && (
+                <WrapItem>
+                  <Button variant="outline" onClick={closeCostume}>
+                    Закрыть костюм
+                  </Button>
+                </WrapItem>
+              )}
+              <WrapItem>
+                <InputGroup display="inline-flex" w="auto" size="sm">
+                  <InputLeftAddon>Открыть костюм</InputLeftAddon>
+                  <Select
+                    placeholder="---"
+                    maxW={400}
+                    value={selectedCostume.filename || ''}
+                    size="sm"
+                    onChange={(event) => {
+                      const { value } = event.target;
+                      if (!hasPath(value)) {
+                        return;
+                      }
+                      runWithUnsavedCheck(() => {
+                        loadCostume(value);
+                      });
+                    }}
+                  >
+                    {finder.costumes.map((entry) => (
+                      <option key={entry.filePath} value={entry.filePath}>
+                        {entry.name}
+                      </option>
+                    ))}
+                    {hasPath(selectedCostume.filename) &&
+                      !finder.costumes.some(
+                        (entry) =>
+                          normalizePath(entry.filePath) ===
+                          normalizePath(selectedCostume.filename),
+                      ) && (
+                        <option value={selectedCostume.filename}>
+                          {selectedCostume.filename}
+                        </option>
+                      )}
+                  </Select>
+                </InputGroup>
+              </WrapItem>
+            </Wrap>
+          </Stack>
+        </CardBody>
+      </Card>
 
       {selectedCostume.opened && (
-        <>
-          <CostumeEditor
-            className='costume-viewer'
-            costume={selectedCostume.data}
-            onChangeCostume={onChangeCostume}
-          />
-        </>
+        <Card>
+          <CardBody>
+            <CostumeEditor
+              key={`${selectedCostume.filename || 'new'}-${editorVersion}`}
+              costume={selectedCostume.data}
+              onChangeCostume={onChangeCostume}
+            />
+          </CardBody>
+        </Card>
       )}
-    </Box>
-  )
+    </Stack>
+  );
 }
 
-export default CostumesPage
+export default CostumesPage;

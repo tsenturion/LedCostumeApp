@@ -1,5 +1,5 @@
 /**
- * Build config for electron renderer process
+ * Конфигурация сборки процесса отрисовки Electron для промышленной сборки
  */
 
 import path from 'path';
@@ -39,7 +39,20 @@ const configuration: webpack.Configuration = {
   module: {
     rules: [
       {
-        test: /\.s?(a|c)ss$/,
+        test: /\.module\.css$/i,
+        use: [
+          MiniCssExtractPlugin.loader,
+          {
+            loader: 'css-loader',
+            options: {
+              modules: true,
+              sourceMap: true,
+            },
+          },
+        ],
+      },
+      {
+        test: /\.module\.(scss|sass)$/i,
         use: [
           MiniCssExtractPlugin.loader,
           {
@@ -52,24 +65,28 @@ const configuration: webpack.Configuration = {
           },
           'sass-loader',
         ],
-        include: /\.module\.s?(c|a)ss$/,
       },
       {
-        test: /\.s?(a|c)ss$/,
-        use: [MiniCssExtractPlugin.loader, 'css-loader', 'sass-loader'],
-        exclude: /\.module\.s?(c|a)ss$/,
+        test: /\.css$/i,
+        use: [MiniCssExtractPlugin.loader, 'css-loader'],
+        exclude: /\.module\.css$/i,
       },
-      // Fonts
+      {
+        test: /\.(scss|sass)$/i,
+        use: [MiniCssExtractPlugin.loader, 'css-loader', 'sass-loader'],
+        exclude: /\.module\.(scss|sass)$/i,
+      },
+      // Шрифты
       {
         test: /\.(woff|woff2|eot|ttf|otf)$/i,
         type: 'asset/resource',
       },
-      // Images
+      // Изображения
       {
         test: /\.(png|jpg|jpeg|gif)$/i,
         type: 'asset/resource',
       },
-      // SVG
+      // Векторные изображения (SVG)
       {
         test: /\.svg$/,
         use: [
@@ -98,13 +115,11 @@ const configuration: webpack.Configuration = {
 
   plugins: [
     /**
-     * Create global constants which can be configured at compile time.
+     * Создаем глобальные константы, которые задаются во время сборки.
      *
-     * Useful for allowing different behaviour between development builds and
-     * release builds
+     * Это позволяет различать поведение отладочной и релизной сборок.
      *
-     * NODE_ENV should be production so that modules do not perform certain
-     * development checks
+     * Для промышленной сборки задаем NODE_ENV='production'.
      */
     new webpack.EnvironmentPlugin({
       NODE_ENV: 'production',

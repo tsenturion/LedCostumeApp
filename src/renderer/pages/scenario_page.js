@@ -1,375 +1,1024 @@
-import React, { useEffect, useRef, useState } from 'react'
-import CostumeViewer from '../components/costume_viewer'
-import { Box, Button, Stack, Divider, Flex, useToast, Heading } from '@chakra-ui/react'
-import AudioTimeline from '../components/audio_timeline'
-import { genUID } from '../../utils'
-import ScenarioEditor from '../components/scenario_editor'
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Box,
+  Button,
+  Card,
+  CardBody,
+  Heading,
+  HStack,
+  Input,
+  InputGroup,
+  InputLeftAddon,
+  Select,
+  Stack,
+  Text,
+  Wrap,
+  WrapItem,
+  useToast,
+} from '@chakra-ui/react';
+import CostumeViewer from '../components/costume_viewer';
+import McuConnectionPanel from '../components/mcu_connection_panel';
+import ScenarioEditor from '../components/scenario_editor';
+import UnsavedChangesDialog from '../components/unsaved_changes_dialog';
+import useUnsavedChangesDialog from '../hooks/use_unsaved_changes_dialog';
+import useRafPlaybackClock from '../hooks/use_raf_playback_clock';
+import {
+  WEMOS_LED_CHANNELS,
+  WEMOS_LED_PIN_OPTIONS,
+} from '../hooks/use_app_settings';
+import { APP_DATA_FOLDERS, hasPath, normalizePath } from '../../utils';
+import { ensurePatternPayload } from '../services/pattern_service';
+import {
+  buildCombinedPattern,
+  buildScenarioAudioSegments,
+  createScenarioRow,
+  normalizeScenarioData,
+  normalizeScenarioRow,
+} from '../services/scenario_service';
+import { generateMusicMatchedScenario } from '../services/generator_service';
 
-const ScenarioPage = ({ finder }) => {
-  const [scenarioFile, setScenarioFile] = useState({
-    filename: null,
-    opened: false
-  })
-  const [selection, setSelection] = useState([]);
-  const [patternData, setPatternData] = useState(null)
-  const [costumesData, setCostumesData] = useState([])
-  const [currentTime, setCurrentTime] = useState(0)
-  const requestIdRef = useRef(null)
-  const [playing, setPlaying] = useState(false)
+const EMPTY_SCENARIO_FILE = {
+  filename: null,
+  opened: false,
+  saved: true,
+  data: [],
+};
 
-  const toast = useToast()
+function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
+  const [scenarioFile, setScenarioFile] = useState(EMPTY_SCENARIO_FILE);
+  const [costumesData, setCostumesData] = useState([]);
+  const [generatorMusicPath, setGeneratorMusicPath] = useState('');
+  const [playbackDurationMs, setPlaybackDurationMs] = useState(0);
+  const [audioSegments, setAudioSegments] = useState([]);
+  const [audioBlobUrls, setAudioBlobUrls] = useState({});
+  const [audioLoadError, setAudioLoadError] = useState('');
+  const audioElementRef = useRef(null);
+  const objectUrlPoolRef = useRef([]);
+  const toast = useToast();
+  const { currentTime, isPlaying, start, toggle, reset, seek } =
+    useRafPlaybackClock();
 
-  const loadCostumeData = async costumePath => {
-    const readResult = await window.electron.readFile(costumePath)
-    if (readResult.success) {
-      return JSON.parse(readResult.data)
-    } else {
-      toast({
-        title: 'Failed to load costume data',
-        status: 'error',
-        duration: 2000
-      })
-      return null
+  const scenarioOpened = useMemo(
+    () => scenarioFile.opened,
+    [scenarioFile.opened],
+  );
+  const hasUnsavedScenario = useMemo(
+    () => scenarioFile.opened && !scenarioFile.saved,
+    [scenarioFile.opened, scenarioFile.saved],
+  );
+  const isMcuConnected = Boolean(mcu?.isConnected);
+  const isMcuSending = Boolean(mcu?.isSending);
+
+  const unsavedDialog = useUnsavedChangesDialog({
+    isDirty: hasUnsavedScenario,
+    defaultMessage: 'Продолжить действие и потерять несохраненные изменения?',
+  });
+
+  const loadJsonFile = useCallback(async (filePath) => {
+    const readResult = await window.electron.readFile(filePath);
+    if (!readResult.success) {
+      return null;
     }
-  }
 
-  const loadPatternData = async patternPath => {
-    const readResult = await window.electron.readFile(patternPath)
-    if (readResult.success) {
-      return JSON.parse(readResult.data)
-    } else {
-      toast({
-        title: 'Failed to load pattern data',
-        status: 'error',
-        duration: 2000
-      })
-      return null
+    try {
+      return JSON.parse(readResult.data);
+    } catch (error) {
+      return null;
     }
-  }
+  }, []);
 
-  const animate = (start, longestTime) => {
-    console.log(start, longestTime)
-    const frame = () => {
-      const newTime = new Date().getTime()
-      const elapsed = newTime - start
-      if (elapsed < longestTime) {
-        console.log(elapsed)
-        setCurrentTime(elapsed)
-        requestIdRef.current = requestAnimationFrame(frame)
-      } else {
-        setPlaying(false)
-        setCurrentTime(longestTime - start)
+  const loadCostumeData = useCallback(
+    async (costumePath) => {
+      const loadedCostume = await loadJsonFile(costumePath);
+      if (!loadedCostume) {
+        toast({
+          title: 'Не удалось загрузить костюм',
+          description: costumePath,
+          status: 'error',
+          duration: 2200,
+        });
+        return null;
       }
-    }
-    requestIdRef.current = requestAnimationFrame(frame)
-  }
+      return loadedCostume;
+    },
+    [loadJsonFile, toast],
+  );
 
-  const createScenario = () => {
+  const loadPatternFile = useCallback(
+    async (patternPath) => {
+      const loadedPattern = await loadJsonFile(patternPath);
+      if (!loadedPattern) {
+        toast({
+          title: 'Не удалось загрузить паттерн',
+          description: patternPath,
+          status: 'error',
+          duration: 2200,
+        });
+        return null;
+      }
+
+      return ensurePatternPayload(loadedPattern);
+    },
+    [loadJsonFile, toast],
+  );
+
+  const createScenarioInternal = useCallback(() => {
+    reset();
+    setCostumesData([]);
+    setPlaybackDurationMs(0);
+    setAudioSegments([]);
+    setAudioLoadError('');
     setScenarioFile({
-      id: genUID().toString(),
       filename: null,
       opened: true,
       saved: false,
-      data: []
-    })
-  }
+      data: [createScenarioRow()],
+    });
+  }, [reset]);
 
-  const closeScenario = () => {
-    setScenarioFile({
-      ...scenarioFile,
-      opened: false,
-      data: null
-    })
-  }
+  const closeScenarioInternal = useCallback(() => {
+    reset();
+    setCostumesData([]);
+    setPlaybackDurationMs(0);
+    setAudioSegments([]);
+    setAudioLoadError('');
+    setScenarioFile(EMPTY_SCENARIO_FILE);
+  }, [reset]);
 
-  const saveScenario = async () => {
-    if (!scenarioFile || !scenarioFile.data) {
-      toast({
-        title: 'Нет данных для сохранения.',
-        status: 'error',
-        duration: 2000
-      })
-      return
+  const saveScenario = useCallback(async () => {
+    if (!scenarioOpened) {
+      return;
     }
 
-    const options = {
+    const dialogResult = await window.electron.saveFile({
       title: 'Сохранить сценарий',
-      defaultPath: scenarioFile.filename || 'scenario.json',
-      filters: [{ name: 'JSON', extensions: ['json'] }]
+      defaultPath:
+        scenarioFile.filename || `${APP_DATA_FOLDERS.scenarios}/scenario.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+
+    if (dialogResult.canceled || !dialogResult.filePath) {
+      return;
     }
 
-    const result = await window.electron.saveFile(options)
+    const payload = JSON.stringify(scenarioFile.data, null, 2);
+    const writeResult = await window.electron.writeFile(
+      dialogResult.filePath,
+      payload,
+    );
 
-    if (result.canceled || !result.filePath) {
-      toast('Сохранение отменено')
-      return
-    }
-
-    const filePath = result.filePath
-    const dataToSave = JSON.stringify(scenarioFile.data, null, 2)
-
-    const writeResult = await window.electron.writeFile(filePath, dataToSave)
-
-    if (writeResult.success) {
+    if (!writeResult.success) {
       toast({
-        title: 'Файл сохранен.',
+        title: 'Ошибка при сохранении сценария',
+        description: String(writeResult.error),
+        status: 'error',
+        duration: 2200,
+      });
+      return;
+    }
+
+    setScenarioFile((prev) => ({
+      ...prev,
+      filename: dialogResult.filePath,
+      saved: true,
+    }));
+    toast({
+      title: 'Сценарий сохранен',
+      description: dialogResult.filePath,
+      status: 'success',
+      duration: 1400,
+    });
+  }, [scenarioFile.data, scenarioFile.filename, scenarioOpened, toast]);
+
+  const loadScenario = useCallback(
+    async (filePath) => {
+      const loadedData = await loadJsonFile(filePath);
+      if (!loadedData) {
+        toast({
+          title: 'Ошибка при открытии сценария',
+          description: filePath,
+          status: 'error',
+          duration: 2200,
+        });
+        return;
+      }
+
+      reset();
+      setCostumesData([]);
+      setPlaybackDurationMs(0);
+      setAudioSegments([]);
+      setAudioLoadError('');
+      setScenarioFile({
+        filename: filePath,
+        opened: true,
+        saved: true,
+        data: normalizeScenarioData(loadedData, finder.patterns),
+      });
+      toast({
+        title: 'Сценарий загружен',
         description: filePath,
         status: 'success',
-        duration: 5000,
-        isClosable: false
-      })
-      const updatedCostume = {
-        ...scenarioFile,
-        filename: filePath,
-        saved: true
-      }
-      setScenarioFile(updatedCostume)
-    } else {
-      toast({
-        title: 'Ошибка при сохранении файла.',
-        description: `${writeResult.error}`,
-        status: 'error',
-        duration: 5000,
-        isClosable: false
-      })
+        duration: 1200,
+      });
+    },
+    [finder.patterns, loadJsonFile, reset, toast],
+  );
+
+  const promptScenarioLoad = useCallback(async () => {
+    const dialogResult = await window.electron.openFile({
+      title: 'Открыть сценарий',
+      defaultPath: `${APP_DATA_FOLDERS.scenarios}/`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+
+    if (dialogResult.canceled || !dialogResult.filePaths.length) {
+      return;
     }
-  }
 
-  const loadScenario = async filePath => {
-    const readResult = await window.electron.readFile(filePath)
+    await loadScenario(dialogResult.filePaths[0]);
+  }, [loadScenario]);
 
-    if (readResult.success) {
-      try {
-        const loadData = JSON.parse(readResult.data)
-        const updatedScenario = {
-          ...scenarioFile,
-          filename: filePath,
-          opened: true,
-          data: loadData,
-          saved: true
-        }
-        setScenarioFile(updatedScenario)
-        toast({
-          title: 'Сценарий загружен',
-          description: filePath,
-          status: 'success',
-          duration: 1000
-        })
-      } catch (error) {
-        console.error('Ошибка при разборе JSON:', error)
-        toast({
-          title: 'Ошибка при разборе JSON',
-          description: `${error}`,
-          status: 'error',
-          duration: 3000
-        })
-      }
-    } else {
+  const playScenarioScreen = useCallback(async () => {
+    if (!scenarioFile.data.length) {
       toast({
-        title: 'Ошибка при чтении файла',
-        description: `${readResult.error}`,
-        status: 'error',
-        duration: 3000
-      })
-    }
-  }
-
-  const handleLoadScenario = async () => {
-    const options = {
-      title: 'Открыть сценарий файл',
-      defaultPath: scenarioFile.filename || 'scenario.json',
-      filters: [{ name: 'JSON', extensions: ['json'] }]
-    }
-    const result = await window.electron.openFile(options)
-
-    if (result.canceled || !result.filePaths.length) {
-      toast({
-        title: 'Открытие отменено',
-        description: ``,
-        status: 'info',
+        title: 'Сценарий пуст',
+        description: 'Добавьте хотя бы один костюм и паттерн',
+        status: 'warning',
         duration: 2000,
-        isClosable: false
-      })
-      return
+      });
+      return;
     }
 
-    const filePath = result.filePaths[0]
+    const playbackRows = await Promise.all(
+      scenarioFile.data.map(async (row) => {
+        const normalizedRow = normalizeScenarioRow(row);
+        if (!hasPath(normalizedRow.costume)) {
+          return null;
+        }
 
-    await loadScenario(filePath)
-  }
+        const [costumeData, mergedPattern] = await Promise.all([
+          loadCostumeData(normalizedRow.costume),
+          buildCombinedPattern({
+            patternRefs: normalizedRow.patterns,
+            loadPatternByPath: loadPatternFile,
+            getTrackDuration: (trackPath) =>
+              window.electron.trackDuration(trackPath),
+          }),
+        ]);
 
-  const playScenarioScreen = async () => {
-    setCurrentTime(0);
-    if (!scenarioFile.data || scenarioFile.data.length === 0) {
-      toast({ title: 'No scenario loaded', status: 'error', duration: 2000 })
-      return
+        if (!mergedPattern?.bigPattern || !costumeData) {
+          return null;
+        }
+
+        return {
+          id: normalizedRow.id,
+          name: normalizedRow.costume,
+          data: costumeData,
+          bigPattern: mergedPattern.bigPattern,
+          duration: mergedPattern.totalDuration,
+        };
+      }),
+    );
+
+    const validRows = playbackRows.filter(
+      (entry) => entry?.data && entry?.bigPattern,
+    );
+    if (!validRows.length) {
+      setCostumesData([]);
+      setAudioSegments([]);
+      setPlaybackDurationMs(0);
+      toast({
+        title: 'Нет данных для воспроизведения',
+        description:
+          'Проверьте, что у строк сценария заданы костюмы и валидные паттерны',
+        status: 'warning',
+        duration: 2400,
+      });
+      return;
     }
 
-    let longestTime = 0
-    const newCostumesData = []
-    for (const ent of scenarioFile.data) {
-      const costumePath = ent.costume
-      const patterns = ent.patterns
-      const bigPattern = {
-        seqs: [],
-        currentTime: 0
-      }
+    const longestDuration = validRows.reduce(
+      (maxDuration, entry) => Math.max(maxDuration, entry.duration),
+      0,
+    );
 
-      let lastTime = 0
+    const normalizedRows = scenarioFile.data.map((row) =>
+      normalizeScenarioRow(row),
+    );
+    const sourceAudioRow = normalizedRows.find((row) =>
+      (row.patterns || []).some((patternRef) => hasPath(patternRef.name)),
+    );
 
-      for (const pattern of patterns) {
-        const patternData = await loadPatternData(pattern.name)
-        bigPattern.seqs = bigPattern.seqs.concat(
-          patternData.pattern.seqs.map(x => {
-            return {
-              ...x,
-              sequence: x.sequence.map(y => {
-                return {
-                  start: y.start + lastTime,
-                  end: y.end + lastTime,
-                  color: y.color
-                }
-              })
-            }
-          })
-        )
-        let duration = await window.electron.trackDuration(
-          patternData.music.filename
-        )
-        duration += parseInt(pattern.pause_len);
-        console.log(duration)
-        lastTime += duration; // Используйте музыкальную длительность из метаданных
-      }
-      longestTime = Math.max(longestTime, lastTime)
-      const newData = {
-        name: costumePath,
-        data: await loadCostumeData(costumePath),
-        bigPattern: bigPattern
-      }
-      newCostumesData.push(newData)
+    let scenarioAudioSegments = [];
+    let scenarioAudioDuration = 0;
+    if (sourceAudioRow) {
+      const audioTimeline = await buildScenarioAudioSegments({
+        patternRefs: sourceAudioRow.patterns,
+        loadPatternByPath: loadPatternFile,
+        getTrackDuration: (trackPath) =>
+          window.electron.trackDuration(trackPath),
+      });
+      scenarioAudioSegments = audioTimeline.segments || [];
+      scenarioAudioDuration = Number(audioTimeline.totalDuration || 0);
     }
-    console.log(newCostumesData)
-    setCostumesData(newCostumesData)
-    setPlaying(true)
-    animate((new Date()).getTime(), (new Date()).getTime() + longestTime)
-  }
 
-  const playScenarioCostumes = async () => {}
+    const playbackDuration = Math.max(longestDuration, scenarioAudioDuration);
+    setCostumesData(validRows);
+    setAudioLoadError('');
+    setAudioSegments(scenarioAudioSegments);
+    setPlaybackDurationMs(playbackDuration);
+    if (playbackDuration > 0) {
+      start(playbackDuration, 0);
+    } else {
+      reset();
+    }
+  }, [
+    loadCostumeData,
+    loadPatternFile,
+    reset,
+    scenarioFile.data,
+    start,
+    toast,
+  ]);
 
-  const sendDataToCostumes = () => {
-    // Логика для передачи данных на костюмы
-  }
+  const createScenarioArchive = useCallback(async () => {
+    const dialogResult = await window.electron.openFile({
+      title: 'Выберите сценарий для архивации',
+      defaultPath: `${APP_DATA_FOLDERS.scenarios}/`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
 
-  const createScenarioArchive = () => {
-    // Логика для формирования архива сценария
-  }
+    if (dialogResult.canceled || !dialogResult.filePaths.length) {
+      return;
+    }
 
-  const testCostumes = () => {
-    // Логика для тестирования костюмов
-  }
+    const archiveResult = await window.electron.createScenarioArchive(
+      dialogResult.filePaths[0],
+    );
+
+    if (!archiveResult?.success) {
+      toast({
+        title: 'Ошибка формирования архива',
+        description: String(archiveResult?.error || 'Неизвестная ошибка'),
+        status: 'error',
+        duration: 2500,
+      });
+      return;
+    }
+
+    toast({
+      title: 'Архив сформирован',
+      description: archiveResult.archivePath,
+      status: 'success',
+      duration: 1800,
+    });
+  }, [toast]);
+
+  const queueScenarioForMcu = useCallback(
+    async (mode) => {
+      if (!scenarioFile.data.length) {
+        toast({
+          title: 'Сценарий пуст',
+          description: 'Добавьте данные перед отправкой на МК',
+          status: 'warning',
+          duration: 2000,
+        });
+        return;
+      }
+
+      if (!mcu?.sendScenario) {
+        toast({
+          title: 'MCU API недоступен',
+          status: 'error',
+          duration: 2000,
+        });
+        return;
+      }
+
+      const result = await mcu.sendScenario({
+        scenarioData: scenarioFile.data,
+        mode,
+        deviceConfig: {
+          boardProfile: settingsApi.settings.mcu.boardProfile,
+          baudRate: settingsApi.settings.mcu.baudRate,
+          ledPinMap: settingsApi.settings.mcu.ledPinMap,
+          allowD0: settingsApi.settings.mcu.allowD0,
+        },
+      });
+
+      if (!result?.success) {
+        toast({
+          title: 'Ошибка передачи на МК',
+          description: String(result?.error || 'Неизвестная ошибка'),
+          status: 'error',
+          duration: 2500,
+        });
+        return;
+      }
+
+      toast({
+        title:
+          mode === 'play'
+            ? 'Сценарий отправлен для воспроизведения'
+            : 'Сценарий отправлен на костюмы',
+        description:
+          (Array.isArray(result.sentPorts) && result.sentPorts.length > 1
+            ? `Плат получило данные: ${result.sentPorts.length}`
+            : '') ||
+          result.portPath ||
+          result.auditFilePath ||
+          `${result.sentBytes || 0} байт`,
+        status: 'success',
+        duration: 2200,
+      });
+    },
+    [
+      mcu,
+      scenarioFile.data,
+      settingsApi.settings.mcu.allowD0,
+      settingsApi.settings.mcu.baudRate,
+      settingsApi.settings.mcu.boardProfile,
+      settingsApi.settings.mcu.ledPinMap,
+      toast,
+    ],
+  );
+
+  const noop = useCallback(() => {}, []);
+
+  const getAudioMimeType = useCallback((filePath) => {
+    const normalizedPath = String(filePath || '').toLowerCase();
+    if (normalizedPath.endsWith('.wav')) {
+      return 'audio/wav';
+    }
+
+    return 'audio/mpeg';
+  }, []);
+
+  const revokeAudioObjectUrls = useCallback(() => {
+    if (!objectUrlPoolRef.current.length) {
+      return;
+    }
+
+    objectUrlPoolRef.current.forEach((objectUrl) => {
+      URL.revokeObjectURL(objectUrl);
+    });
+    objectUrlPoolRef.current = [];
+  }, []);
+
+  const handleScenarioSeek = useCallback(
+    (nextTimeMs) => {
+      if (playbackDurationMs <= 0) {
+        return;
+      }
+
+      const targetTime = Math.max(
+        0,
+        Math.min(playbackDurationMs, Number(nextTimeMs) || 0),
+      );
+      if (isPlaying) {
+        start(playbackDurationMs, targetTime);
+      } else {
+        seek(targetTime);
+      }
+    },
+    [isPlaying, playbackDurationMs, seek, start],
+  );
+
+  const generateScenarioFromMusic = useCallback(() => {
+    if (!hasPath(generatorMusicPath)) {
+      toast({
+        title: 'Музыка не выбрана',
+        description: 'Выберите трек для генерации сценария',
+        status: 'warning',
+        duration: 2000,
+      });
+      return;
+    }
+
+    const generated = generateMusicMatchedScenario({
+      musicPath: generatorMusicPath,
+      patternCatalog: finder.patterns,
+    });
+    if (!generated.rows.length) {
+      toast({
+        title: 'Не удалось сгенерировать сценарий',
+        description:
+          generated.reason === 'no-patterns-for-music'
+            ? 'Для выбранного трека нет готовых паттернов'
+            : 'Проверьте доступность паттернов и костюмов',
+        status: 'warning',
+        duration: 2400,
+      });
+      return;
+    }
+
+    reset();
+    setCostumesData([]);
+    setPlaybackDurationMs(0);
+    setAudioSegments([]);
+    setAudioLoadError('');
+    setScenarioFile({
+      filename: null,
+      opened: true,
+      saved: false,
+      data: generated.rows,
+    });
+    toast({
+      title: 'Сценарий сгенерирован',
+      description: `Костюмов: ${generated.rows.length}, паттернов: ${generated.usedPatternCount}`,
+      status: 'success',
+      duration: 1800,
+    });
+  }, [finder.patterns, generatorMusicPath, reset, toast]);
 
   useEffect(() => {
+    if (onScenarioDirtyChange) {
+      onScenarioDirtyChange(hasUnsavedScenario);
+    }
+  }, [hasUnsavedScenario, onScenarioDirtyChange]);
+
+  useEffect(() => {
+    if (!hasPath(generatorMusicPath) && finder.music.length > 0) {
+      setGeneratorMusicPath(finder.music[0].filePath);
+    }
+  }, [finder.music, generatorMusicPath]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadAudioBlobs = async () => {
+      revokeAudioObjectUrls();
+      setAudioBlobUrls({});
+      setAudioLoadError('');
+
+      const uniquePaths = Array.from(
+        new Set(
+          (Array.isArray(audioSegments) ? audioSegments : [])
+            .map((segment) => segment.musicPath)
+            .filter((musicPath) => hasPath(musicPath)),
+        ),
+      );
+      if (!uniquePaths.length) {
+        return;
+      }
+
+      const loadedAudioEntries = await Promise.all(
+        uniquePaths.map(async (musicPath) => {
+          const readResult = await window.electron.readRawFile(musicPath);
+          if (!readResult?.success) {
+            return {
+              musicPath,
+              objectUrl: '',
+              errorMessage: `Не удалось загрузить аудио: ${musicPath} (${String(readResult?.error || 'ошибка')})`,
+            };
+          }
+
+          const audioBlob = new Blob([readResult.data], {
+            type: getAudioMimeType(musicPath),
+          });
+          return {
+            musicPath,
+            objectUrl: URL.createObjectURL(audioBlob),
+            errorMessage: '',
+          };
+        }),
+      );
+
+      const nextAudioBlobUrls = {};
+      let firstErrorMessage = '';
+      loadedAudioEntries.forEach((entry) => {
+        if (hasPath(entry.objectUrl)) {
+          objectUrlPoolRef.current.push(entry.objectUrl);
+          nextAudioBlobUrls[entry.musicPath] = entry.objectUrl;
+        } else if (!hasPath(firstErrorMessage) && hasPath(entry.errorMessage)) {
+          firstErrorMessage = entry.errorMessage;
+        }
+      });
+
+      if (!cancelled) {
+        if (hasPath(firstErrorMessage)) {
+          setAudioLoadError(firstErrorMessage);
+        }
+        setAudioBlobUrls(nextAudioBlobUrls);
+      }
+    };
+
+    loadAudioBlobs();
+
     return () => {
-      if (requestIdRef.current) {
-        cancelAnimationFrame(requestIdRef.current)
+      cancelled = true;
+    };
+  }, [audioSegments, getAudioMimeType, revokeAudioObjectUrls]);
+
+  useEffect(() => {
+    const audioElement = audioElementRef.current;
+    if (!audioElement) {
+      return;
+    }
+
+    const activeSegment = (audioSegments || []).find(
+      (segment) =>
+        currentTime >= Number(segment.startMs) &&
+        currentTime < Number(segment.endMs),
+    );
+    if (!activeSegment) {
+      audioElement.pause();
+      return;
+    }
+
+    const sourceUrl = audioBlobUrls[activeSegment.musicPath];
+    if (!hasPath(sourceUrl)) {
+      audioElement.pause();
+      return;
+    }
+
+    const segmentKey = `${activeSegment.musicPath}:${activeSegment.startMs}`;
+    if (audioElement.dataset.segmentKey !== segmentKey) {
+      audioElement.dataset.segmentKey = segmentKey;
+      audioElement.src = sourceUrl;
+      audioElement.load();
+    }
+
+    const targetSeconds = Math.max(
+      0,
+      (currentTime - Number(activeSegment.startMs)) / 1000,
+    );
+    if (
+      Number.isFinite(targetSeconds) &&
+      Math.abs((audioElement.currentTime || 0) - targetSeconds) > 0.22
+    ) {
+      try {
+        audioElement.currentTime = targetSeconds;
+      } catch (error) {
+        audioElement.pause();
       }
     }
-  }, [])
+
+    if (isPlaying) {
+      const playPromise = audioElement.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => null);
+      }
+    } else {
+      audioElement.pause();
+    }
+  }, [audioBlobUrls, audioSegments, currentTime, isPlaying]);
+
+  useEffect(
+    () => () => {
+      const audioElement = audioElementRef.current;
+      if (audioElement) {
+        audioElement.pause();
+        audioElement.removeAttribute('src');
+      }
+      revokeAudioObjectUrls();
+    },
+    [revokeAudioObjectUrls],
+  );
+
+  useEffect(
+    () => () => {
+      if (onScenarioDirtyChange) {
+        onScenarioDirtyChange(false);
+      }
+    },
+    [onScenarioDirtyChange],
+  );
 
   return (
-    <Box>
-      <Box display='inline' alignItems='center'>
-        <Button colorScheme='teal' size='sm' m={1} onClick={createScenario}>
-          📄 Создать сценарий
-        </Button>
-        {scenarioFile.opened && (
-          <>
-            <Button colorScheme='teal' size='sm' m={1} onClick={closeScenario}>
-              ❌ Закрыть сценарий
-            </Button>
-            <Button colorScheme='teal' size='sm' m={1} onClick={saveScenario}>
-              💾 Сохранить сценарий
-            </Button>
-            <Button
-              colorScheme='teal'
-              size='sm'
-              // isDisabled={true}
-              m={1}
-              onClick={playScenarioScreen}
-            >
-              ▶️ Воспроизвести на экране
-            </Button>
-            <Button
-              colorScheme='teal'
-              size='sm'
-              isDisabled={true}
-              m={1}
-              onClick={playScenarioCostumes}
-            >
-              ▶️👗 Воспроизвести на костюмах и экране
-            </Button>
-            <Button
-              colorScheme='teal'
-              size='sm'
-              isDisabled={true}
-              m={1}
-              onClick={sendDataToCostumes}
-            >
-              🚀 Передача данных на костюмы
-            </Button>
-            <Button
-              colorScheme='teal'
-              size='sm'
-              isDisabled={true}
-              m={1}
-              onClick={createScenarioArchive}
-            >
-              🗃️ Сформировать архив сценария
-            </Button>
-            <Button
-              colorScheme='teal'
-              isDisabled={true}
-              size='sm'
-              m={1}
-              onClick={testCostumes}
-            >
-              🧪 Тест костюмов
-            </Button>
-          </>
-        )}
+    <Stack spacing={3}>
+      <UnsavedChangesDialog
+        isOpen={unsavedDialog.isOpen}
+        title="Сценарий не сохранен"
+        message={unsavedDialog.message}
+        onConfirm={unsavedDialog.confirm}
+        onCancel={unsavedDialog.cancel}
+      />
 
-        <Button colorScheme='teal' size='sm' m={1} onClick={handleLoadScenario}>
-          📂 Открыть сценарий
-        </Button>
-      </Box>
-      {scenarioFile.opened && (
-        <>
-          <ScenarioEditor
-            scenario={scenarioFile.data}
-            changeScenario={data => {
-              setScenarioFile({ ...scenarioFile, data })
-            }}
-            finder={finder}
-          ></ScenarioEditor>
-          <Stack overflowY='scroll' width='full' padding='4'>
-            {costumesData.slice(0, 6).map((costume, index) => (
-              <Stack spacing={1}>
-                <Heading as='h4' size='md'>{costume.name}</Heading>
-                <CostumeViewer
-                key={index}
-                selection={selection}
-                costume={costume.data}
-                pattern={costume.bigPattern}
-                currentTime={currentTime}
-                onChangeSelection={() => {}}
-              />
-                </Stack>
-            ))}
+      <Card>
+        <CardBody p={3}>
+          <Stack spacing={2}>
+            <Box>
+              <Heading size="xs">Работа со сценариями</Heading>
+              <Text fontSize="xs" color="slate.600">
+                Создайте последовательность паттернов и управляйте
+                воспроизведением на экране и на костюмах
+              </Text>
+            </Box>
+            <McuConnectionPanel
+              mcu={mcu}
+              baudRate={settingsApi.settings.mcu.baudRate}
+              onChangeBaudRate={settingsApi.setMcuBaudRate}
+              boardProfile={settingsApi.settings.mcu.boardProfile}
+              ledPinMap={settingsApi.settings.mcu.ledPinMap}
+              pinOptions={WEMOS_LED_PIN_OPTIONS}
+              channelLabels={WEMOS_LED_CHANNELS}
+              allowD0={settingsApi.settings.mcu.allowD0}
+              onChangeAllowD0={settingsApi.setMcuAllowD0}
+              onChangeLedPin={settingsApi.setMcuLedPin}
+              compact
+            />
           </Stack>
-        </>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardBody p={3}>
+          <Stack spacing={2}>
+            <Wrap spacing={1.5}>
+              <WrapItem>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    unsavedDialog.requestConfirmation(
+                      createScenarioInternal,
+                      'Создать новый сценарий и потерять текущие несохраненные изменения?',
+                    )
+                  }
+                >
+                  Создать сценарий
+                </Button>
+              </WrapItem>
+
+              {scenarioOpened && (
+                <>
+                  <WrapItem>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        unsavedDialog.requestConfirmation(
+                          closeScenarioInternal,
+                          'Закрыть сценарий и потерять несохраненные изменения?',
+                        )
+                      }
+                    >
+                      Закрыть сценарий
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button size="sm" onClick={saveScenario}>
+                      Сохранить сценарий
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button size="sm" onClick={playScenarioScreen}>
+                      Воспроизвести на экране
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      isDisabled={costumesData.length === 0}
+                      onClick={toggle}
+                    >
+                      {isPlaying ? 'Пауза' : 'Продолжить'}
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button
+                      size="sm"
+                      isDisabled={!isMcuConnected || isMcuSending}
+                      isLoading={isMcuSending}
+                      onClick={() => queueScenarioForMcu('play')}
+                    >
+                      Воспроизвести на костюмах
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      isDisabled={!isMcuConnected || isMcuSending}
+                      isLoading={isMcuSending}
+                      onClick={() => queueScenarioForMcu('upload')}
+                    >
+                      Передача данных на костюмы
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={createScenarioArchive}
+                    >
+                      Сформировать архив сценария
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button
+                      size="sm"
+                      isDisabled
+                      variant="outline"
+                      onClick={noop}
+                    >
+                      Тест костюмов
+                    </Button>
+                  </WrapItem>
+                </>
+              )}
+
+              <WrapItem>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    unsavedDialog.requestConfirmation(
+                      promptScenarioLoad,
+                      'Открыть другой сценарий и потерять текущие несохраненные изменения?',
+                    )
+                  }
+                >
+                  Загрузить сценарий
+                </Button>
+              </WrapItem>
+            </Wrap>
+
+            <HStack alignItems="center" flexWrap="wrap" spacing={2}>
+              <InputGroup size="sm" maxW="520px">
+                <InputLeftAddon>Музыка для генерации</InputLeftAddon>
+                <Select
+                  placeholder="---"
+                  value={generatorMusicPath}
+                  onChange={(event) =>
+                    setGeneratorMusicPath(event.target.value)
+                  }
+                >
+                  {finder.music.map((musicEntry) => (
+                    <option
+                      key={musicEntry.filePath}
+                      value={musicEntry.filePath}
+                    >
+                      {musicEntry.name}
+                    </option>
+                  ))}
+                  {hasPath(generatorMusicPath) &&
+                    !finder.music.some(
+                      (musicEntry) =>
+                        normalizePath(musicEntry.filePath) ===
+                        normalizePath(generatorMusicPath),
+                    ) && (
+                      <option value={generatorMusicPath}>
+                        {generatorMusicPath}
+                      </option>
+                    )}
+                </Select>
+              </InputGroup>
+
+              <Button
+                size="sm"
+                isDisabled={!hasPath(generatorMusicPath)}
+                onClick={() =>
+                  unsavedDialog.requestConfirmation(
+                    generateScenarioFromMusic,
+                    'Сгенерировать новый сценарий на основе выбранной музыки?',
+                  )
+                }
+              >
+                Сгенерировать сценарий по музыке
+              </Button>
+            </HStack>
+            <Text fontSize="11px" color="slate.600">
+              Генератор использует готовые паттерны, привязанные к выбранному
+              треку, и автоматически подбирает совместимые костюмы
+            </Text>
+          </Stack>
+        </CardBody>
+      </Card>
+
+      {scenarioOpened && (
+        <Card>
+          <CardBody p={3}>
+            <Stack spacing={3}>
+              <Box>
+                <Heading size="xs">Редактор сценария</Heading>
+                <Text fontSize="xs" color="slate.600">
+                  Настройте порядок костюмов, паттернов и пауз
+                </Text>
+              </Box>
+              <ScenarioEditor
+                scenario={scenarioFile.data}
+                changeScenario={(data) => {
+                  setScenarioFile((prev) => ({
+                    ...prev,
+                    data: normalizeScenarioData(data, finder.patterns),
+                    saved: false,
+                  }));
+                }}
+                finder={finder}
+              />
+            </Stack>
+          </CardBody>
+        </Card>
       )}
-    </Box>
-  )
+
+      {scenarioOpened && costumesData.length > 0 && (
+        <Card>
+          <CardBody p={3}>
+            <Stack spacing={2}>
+              <HStack justifyContent="space-between" flexWrap="wrap">
+                <Heading as="h3" size="xs">
+                  Предпросмотр воспроизведения
+                </Heading>
+                <Text fontSize="xs" color="slate.600">
+                  Текущее время: {(currentTime / 1000).toFixed(2)} сек
+                </Text>
+              </HStack>
+              <HStack spacing={2} alignItems="center" flexWrap="wrap">
+                <Button
+                  size="xs"
+                  variant={isPlaying ? 'solid' : 'outline'}
+                  isDisabled={playbackDurationMs <= 0}
+                  onClick={toggle}
+                >
+                  {isPlaying ? 'Пауза' : 'Продолжить'}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  isDisabled={playbackDurationMs <= 0}
+                  onClick={() => handleScenarioSeek(currentTime - 5000)}
+                >
+                  -5 сек
+                </Button>
+                <Input
+                  flex="1"
+                  minW="220px"
+                  size="sm"
+                  type="range"
+                  min={0}
+                  max={Math.max(playbackDurationMs, 1)}
+                  step={200}
+                  value={Math.max(
+                    0,
+                    Math.min(currentTime, Math.max(playbackDurationMs, 1)),
+                  )}
+                  onChange={(event) =>
+                    handleScenarioSeek(
+                      Number.parseInt(String(event.target.value || '0'), 10),
+                    )
+                  }
+                />
+                <Button
+                  size="xs"
+                  variant="outline"
+                  isDisabled={playbackDurationMs <= 0}
+                  onClick={() => handleScenarioSeek(currentTime + 5000)}
+                >
+                  +5 сек
+                </Button>
+                <Text fontSize="xs" color="slate.600" minW="130px">
+                  {(Math.max(0, currentTime) / 1000).toFixed(2)} /{' '}
+                  {(Math.max(0, playbackDurationMs) / 1000).toFixed(2)} сек
+                </Text>
+              </HStack>
+              {audioSegments.length > 0 && (
+                <Text fontSize="11px" color="slate.600">
+                  Аудиодорожка синхронизирована со сценарием. Можно листать
+                  ползунком, звук подстроится автоматически.
+                </Text>
+              )}
+              {audioLoadError && (
+                <Text fontSize="11px" color="red.500">
+                  {audioLoadError}
+                </Text>
+              )}
+              <audio
+                ref={audioElementRef}
+                preload="auto"
+                style={{ display: 'none' }}
+              >
+                <track kind="captions" />
+              </audio>
+              <Stack overflowY="auto" maxH="560px" pr={1} spacing={3}>
+                {costumesData.slice(0, 6).map((costume) => (
+                  <Stack key={costume.id} spacing={1.5}>
+                    <Heading as="h4" size="xs" color="slate.700">
+                      {costume.name}
+                    </Heading>
+                    <CostumeViewer
+                      selection={[]}
+                      costume={costume.data}
+                      pattern={costume.bigPattern}
+                      currentTime={currentTime}
+                      onChangeSelection={noop}
+                    />
+                  </Stack>
+                ))}
+              </Stack>
+            </Stack>
+          </CardBody>
+        </Card>
+      )}
+    </Stack>
+  );
 }
 
-export default ScenarioPage
+export default ScenarioPage;
