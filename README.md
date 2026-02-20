@@ -310,6 +310,10 @@ npm run package
 - Убедитесь, что установлен CH340;
 - переподключите USB;
 - обновите список портов в панели МК.
+- Проверьте в PowerShell:
+  - `Get-CimInstance Win32_SerialPort | Select-Object DeviceID,Name`
+  - `[System.IO.Ports.SerialPort]::GetPortNames()`
+- Закройте Serial Monitor/Plotter в Arduino IDE перед подключением в приложении.
 
 ### Ошибка `Cannot find module '../../release/app/package.json'`
 

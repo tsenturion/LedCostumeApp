@@ -1040,43 +1040,144 @@ const listWindowsSerialPorts = async (): Promise<SerialPortEntry[]> => {
     return [];
   }
 
-  const script =
-    'Get-CimInstance Win32_SerialPort | Select-Object DeviceID,Name | ConvertTo-Json -Compress';
+  const normalizeComPortPath = (rawValue: unknown) => {
+    const normalized = String(rawValue || '')
+      .trim()
+      .toUpperCase();
+    const matched = normalized.match(/COM\d+/);
+    return matched ? matched[0] : '';
+  };
 
-  try {
-    const stdout = await new Promise<string>((resolve, reject) => {
-      execFile(
-        'powershell.exe',
-        ['-NoProfile', '-Command', script],
-        (error, stdoutData) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-
-          resolve(String(stdoutData || '').trim());
-        },
-      );
-    });
-
-    if (!stdout) {
+  const parseJsonRows = (rawOutput: string) => {
+    if (!isValidPath(rawOutput)) {
       return [];
     }
 
-    const parsedResult = JSON.parse(stdout);
-    const portRows = Array.isArray(parsedResult)
-      ? parsedResult
-      : [parsedResult];
+    try {
+      const parsed = JSON.parse(rawOutput);
+      return Array.isArray(parsed) ? parsed : [parsed];
+    } catch (_error) {
+      return [];
+    }
+  };
 
-    return portRows
-      .filter((row: any) => isValidPath(row?.DeviceID))
-      .map((row: any) => ({
-        path: String(row.DeviceID),
-        name: isValidPath(row?.Name) ? String(row.Name) : String(row.DeviceID),
-      }));
-  } catch (error) {
-    return [];
+  const uniquePorts = new Map<string, SerialPortEntry>();
+  const scanDetails: Record<string, unknown>[] = [];
+  const addPort = (path: string, name?: string) => {
+    const normalizedPath = normalizeComPortPath(path);
+    if (!normalizedPath) {
+      return;
+    }
+
+    if (!uniquePorts.has(normalizedPath)) {
+      uniquePorts.set(normalizedPath, {
+        path: normalizedPath,
+        name: isValidPath(name) ? String(name) : normalizedPath,
+      });
+      return;
+    }
+
+    const existingEntry = uniquePorts.get(normalizedPath);
+    if (
+      existingEntry &&
+      (!isValidPath(existingEntry.name) ||
+        existingEntry.name === existingEntry.path) &&
+      isValidPath(name)
+    ) {
+      existingEntry.name = String(name);
+    }
+  };
+
+  const scanUsingSource = async (
+    sourceId: string,
+    script: string,
+    handler: (rows: any[]) => void,
+  ) => {
+    try {
+      const output = await runPowerShellScript(script);
+      const rows = parseJsonRows(output);
+      handler(rows);
+      scanDetails.push({
+        source: sourceId,
+        rowsCount: rows.length,
+      });
+    } catch (error: any) {
+      scanDetails.push({
+        source: sourceId,
+        rowsCount: 0,
+        error: String(error?.message || error || 'scan-failed'),
+      });
+    }
+  };
+
+  await scanUsingSource(
+    'win32_serial_port_cim',
+    "$ErrorActionPreference='Stop'; Get-CimInstance Win32_SerialPort | Select-Object DeviceID,Name | ConvertTo-Json -Compress",
+    (rows) => {
+      rows.forEach((row) => {
+        const path = normalizeComPortPath(row?.DeviceID);
+        if (!path) {
+          return;
+        }
+
+        addPort(path, isValidPath(row?.Name) ? String(row.Name) : path);
+      });
+    },
+  );
+
+  await scanUsingSource(
+    'serial_port_names',
+    "$ErrorActionPreference='Stop'; [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object | ConvertTo-Json -Compress",
+    (rows) => {
+      rows.forEach((row) => {
+        const path = normalizeComPortPath(row);
+        if (path) {
+          addPort(path, path);
+        }
+      });
+    },
+  );
+
+  await scanUsingSource(
+    'pnp_entity_name_parse',
+    "$ErrorActionPreference='Stop'; Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\\(COM\\d+\\)' } | Select-Object Name | ConvertTo-Json -Compress",
+    (rows) => {
+      rows.forEach((row) => {
+        const name = isValidPath(row?.Name) ? String(row.Name) : '';
+        const matched = name.match(/\(COM\d+\)/i);
+        if (!matched) {
+          return;
+        }
+
+        const path = normalizeComPortPath(matched[0]);
+        if (path) {
+          addPort(path, name || path);
+        }
+      });
+    },
+  );
+
+  const ports = Array.from(uniquePorts.values()).sort((left, right) =>
+    left.path.localeCompare(right.path, undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    }),
+  );
+  if (
+    ports.length === 0 ||
+    scanDetails.some((detail) => isValidPath(detail?.error))
+  ) {
+    writeMcuLog(
+      'mcu.ports.discovery.debug',
+      {
+        portsCount: ports.length,
+        sources: scanDetails,
+      },
+      ports.length > 0 ? 'info' : 'warn',
+    );
   }
+
+  return ports;
 };
 
 const getUniqueFilePath = (directoryPath: string, fileName: string) => {

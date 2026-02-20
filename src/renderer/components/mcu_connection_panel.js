@@ -83,6 +83,17 @@ function McuConnectionPanel({
         status: 'error',
         duration: 2200,
       });
+      return;
+    }
+
+    if (Array.isArray(result?.ports) && result.ports.length === 0) {
+      toast({
+        title: 'COM-порты не найдены',
+        description:
+          'Проверьте USB-кабель, драйвер CH340 и закройте монитор порта в Arduino IDE.',
+        status: 'warning',
+        duration: 3200,
+      });
     }
   }, [isWifiTransport, mcu, toast]);
 
