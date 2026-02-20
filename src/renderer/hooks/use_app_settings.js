@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 const SETTINGS_STORAGE_KEY = 'led-costume-app-settings-v1';
 
 export const WEMOS_BOARD_PROFILE = 'wemos-d1-mini-esp8266';
+export const MCU_TRANSPORT_SERIAL = 'serial-powershell';
+export const MCU_TRANSPORT_WIFI = 'wifi-http';
 
 export const WEMOS_LED_CHANNELS = Object.freeze([
   { id: 'channel1', label: 'Канал 1' },
@@ -34,10 +36,19 @@ const DEFAULT_WEMOS_LED_PIN_MAP = Object.freeze({
 
 const DEFAULT_SETTINGS = Object.freeze({
   mcu: {
+    transport: MCU_TRANSPORT_SERIAL,
     baudRate: 115200,
     boardProfile: WEMOS_BOARD_PROFILE,
     allowD0: false,
     ledPinMap: DEFAULT_WEMOS_LED_PIN_MAP,
+    wifi: {
+      targets: '',
+      protocol: 'http',
+      port: 80,
+      connectPath: '/status',
+      sendPath: '/scenario',
+      timeoutMs: 2500,
+    },
   },
   patternEditor: {
     showAllGroups: false,
@@ -76,6 +87,72 @@ const normalizePinMap = (rawPinMap) => {
   return normalizedPinMap;
 };
 
+const normalizeTransport = (rawTransport) => {
+  const normalized = String(rawTransport || '')
+    .trim()
+    .toLowerCase();
+
+  if (normalized === MCU_TRANSPORT_WIFI) {
+    return MCU_TRANSPORT_WIFI;
+  }
+
+  return MCU_TRANSPORT_SERIAL;
+};
+
+const normalizeWifiProtocol = (rawProtocol) => {
+  const normalized = String(rawProtocol || '')
+    .trim()
+    .toLowerCase();
+
+  return normalized === 'https' ? 'https' : 'http';
+};
+
+const normalizeWifiPath = (rawPath, fallbackPath) => {
+  const value = String(rawPath || '').trim();
+  if (!value) {
+    return fallbackPath;
+  }
+
+  return value.startsWith('/') ? value : `/${value}`;
+};
+
+const normalizeWifiTargets = (rawTargets) => {
+  if (Array.isArray(rawTargets)) {
+    return rawTargets
+      .map((value) => String(value || '').trim())
+      .filter((value) => value.length > 0)
+      .join(', ');
+  }
+
+  return String(rawTargets || '')
+    .split(/[\n,;]+/)
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0)
+    .join(', ');
+};
+
+const normalizeWifiSettings = (rawWifi) => ({
+  targets: normalizeWifiTargets(
+    rawWifi?.targets ?? DEFAULT_SETTINGS.mcu.wifi.targets,
+  ),
+  protocol: normalizeWifiProtocol(
+    rawWifi?.protocol ?? DEFAULT_SETTINGS.mcu.wifi.protocol,
+  ),
+  port: coercePositiveInteger(rawWifi?.port, DEFAULT_SETTINGS.mcu.wifi.port),
+  connectPath: normalizeWifiPath(
+    rawWifi?.connectPath,
+    DEFAULT_SETTINGS.mcu.wifi.connectPath,
+  ),
+  sendPath: normalizeWifiPath(
+    rawWifi?.sendPath,
+    DEFAULT_SETTINGS.mcu.wifi.sendPath,
+  ),
+  timeoutMs: coercePositiveInteger(
+    rawWifi?.timeoutMs,
+    DEFAULT_SETTINGS.mcu.wifi.timeoutMs,
+  ),
+});
+
 const migrateLegacyPinMap = (normalizedPinMap) => {
   if (normalizedPinMap.channel5 === 'D0') {
     return {
@@ -89,6 +166,7 @@ const migrateLegacyPinMap = (normalizedPinMap) => {
 
 const mergeWithDefaults = (rawSettings) => ({
   mcu: {
+    transport: normalizeTransport(rawSettings?.mcu?.transport),
     baudRate: coercePositiveInteger(
       rawSettings?.mcu?.baudRate,
       DEFAULT_SETTINGS.mcu.baudRate,
@@ -100,6 +178,7 @@ const mergeWithDefaults = (rawSettings) => ({
     ledPinMap: migrateLegacyPinMap(
       normalizePinMap(rawSettings?.mcu?.ledPinMap),
     ),
+    wifi: normalizeWifiSettings(rawSettings?.mcu?.wifi),
   },
   patternEditor: {
     showAllGroups: Boolean(
@@ -144,6 +223,16 @@ function useAppSettings() {
       mcu: {
         ...prev.mcu,
         baudRate: coercePositiveInteger(nextBaudRate, prev.mcu.baudRate),
+      },
+    }));
+  }, []);
+
+  const setMcuTransport = useCallback((nextTransport) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        transport: normalizeTransport(nextTransport),
       },
     }));
   }, []);
@@ -196,6 +285,90 @@ function useAppSettings() {
     });
   }, []);
 
+  const setMcuWifiTargets = useCallback((nextTargets) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        wifi: {
+          ...prev.mcu.wifi,
+          targets: normalizeWifiTargets(nextTargets),
+        },
+      },
+    }));
+  }, []);
+
+  const setMcuWifiProtocol = useCallback((nextProtocol) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        wifi: {
+          ...prev.mcu.wifi,
+          protocol: normalizeWifiProtocol(nextProtocol),
+        },
+      },
+    }));
+  }, []);
+
+  const setMcuWifiPort = useCallback((nextPort) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        wifi: {
+          ...prev.mcu.wifi,
+          port: coercePositiveInteger(nextPort, prev.mcu.wifi.port),
+        },
+      },
+    }));
+  }, []);
+
+  const setMcuWifiConnectPath = useCallback((nextConnectPath) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        wifi: {
+          ...prev.mcu.wifi,
+          connectPath: normalizeWifiPath(
+            nextConnectPath,
+            prev.mcu.wifi.connectPath,
+          ),
+        },
+      },
+    }));
+  }, []);
+
+  const setMcuWifiSendPath = useCallback((nextSendPath) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        wifi: {
+          ...prev.mcu.wifi,
+          sendPath: normalizeWifiPath(nextSendPath, prev.mcu.wifi.sendPath),
+        },
+      },
+    }));
+  }, []);
+
+  const setMcuWifiTimeoutMs = useCallback((nextTimeoutMs) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        wifi: {
+          ...prev.mcu.wifi,
+          timeoutMs: coercePositiveInteger(
+            nextTimeoutMs,
+            prev.mcu.wifi.timeoutMs,
+          ),
+        },
+      },
+    }));
+  }, []);
+
   const setPatternShowAllGroups = useCallback((showAllGroups) => {
     setSettings((prev) => ({
       ...prev,
@@ -209,16 +382,30 @@ function useAppSettings() {
   const api = useMemo(
     () => ({
       settings,
+      setMcuTransport,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,
+      setMcuWifiTargets,
+      setMcuWifiProtocol,
+      setMcuWifiPort,
+      setMcuWifiConnectPath,
+      setMcuWifiSendPath,
+      setMcuWifiTimeoutMs,
       setPatternShowAllGroups,
     }),
     [
       settings,
+      setMcuTransport,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,
+      setMcuWifiTargets,
+      setMcuWifiProtocol,
+      setMcuWifiPort,
+      setMcuWifiConnectPath,
+      setMcuWifiSendPath,
+      setMcuWifiTimeoutMs,
       setPatternShowAllGroups,
     ],
   );

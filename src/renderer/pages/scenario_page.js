@@ -405,10 +405,12 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
         scenarioData: scenarioFile.data,
         mode,
         deviceConfig: {
+          transport: settingsApi.settings.mcu.transport,
           boardProfile: settingsApi.settings.mcu.boardProfile,
           baudRate: settingsApi.settings.mcu.baudRate,
           ledPinMap: settingsApi.settings.mcu.ledPinMap,
           allowD0: settingsApi.settings.mcu.allowD0,
+          wifi: settingsApi.settings.mcu.wifi,
         },
       });
 
@@ -440,11 +442,13 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
     },
     [
       mcu,
+      settingsApi.settings.mcu.transport,
       scenarioFile.data,
       settingsApi.settings.mcu.allowD0,
       settingsApi.settings.mcu.baudRate,
       settingsApi.settings.mcu.boardProfile,
       settingsApi.settings.mcu.ledPinMap,
+      settingsApi.settings.mcu.wifi,
       toast,
     ],
   );
@@ -713,6 +717,8 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
             </Box>
             <McuConnectionPanel
               mcu={mcu}
+              transportMode={settingsApi.settings.mcu.transport}
+              onChangeTransportMode={settingsApi.setMcuTransport}
               baudRate={settingsApi.settings.mcu.baudRate}
               onChangeBaudRate={settingsApi.setMcuBaudRate}
               boardProfile={settingsApi.settings.mcu.boardProfile}
@@ -722,6 +728,13 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
               allowD0={settingsApi.settings.mcu.allowD0}
               onChangeAllowD0={settingsApi.setMcuAllowD0}
               onChangeLedPin={settingsApi.setMcuLedPin}
+              wifiSettings={settingsApi.settings.mcu.wifi}
+              onChangeWifiTargets={settingsApi.setMcuWifiTargets}
+              onChangeWifiProtocol={settingsApi.setMcuWifiProtocol}
+              onChangeWifiPort={settingsApi.setMcuWifiPort}
+              onChangeWifiConnectPath={settingsApi.setMcuWifiConnectPath}
+              onChangeWifiSendPath={settingsApi.setMcuWifiSendPath}
+              onChangeWifiTimeoutMs={settingsApi.setMcuWifiTimeoutMs}
               compact
             />
           </Stack>

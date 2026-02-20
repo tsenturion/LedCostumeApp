@@ -5,9 +5,18 @@ const EMPTY_STATUS = {
   connected: false,
   portPath: '',
   connectedPorts: [],
+  connectedTargets: [],
   baudRate: 115200,
   connectedAt: null,
   transport: 'serial-powershell',
+  wifi: {
+    targets: [],
+    protocol: 'http',
+    port: 80,
+    connectPath: '/status',
+    sendPath: '/scenario',
+    timeoutMs: 2500,
+  },
 };
 
 const normalizePorts = (ports) => {
@@ -79,27 +88,39 @@ function useMcuConnection() {
   }, [selectedPort]);
 
   const connect = useCallback(
-    async ({ portPath, baudRate } = {}) => {
+    async ({ portPath, baudRate, transport, wifi } = {}) => {
       if (typeof window.electron.mcuConnect !== 'function') {
         return { success: false, error: 'MCU API unavailable' };
       }
 
-      const targetPort =
-        (hasPath(portPath) && String(portPath)) ||
-        (hasPath(selectedPort) && selectedPort) ||
-        (hasPath(status.portPath) && status.portPath) ||
-        '';
+      const selectedTransport = hasPath(transport)
+        ? String(transport)
+        : String(status.transport || 'serial-powershell');
+      const isWifiTransport = selectedTransport === 'wifi-http';
+      const targetPort = isWifiTransport
+        ? ''
+        : (hasPath(portPath) && String(portPath)) ||
+          (hasPath(selectedPort) && selectedPort) ||
+          (hasPath(status.portPath) && status.portPath) ||
+          '';
 
-      if (!hasPath(targetPort)) {
+      if (!isWifiTransport && !hasPath(targetPort)) {
         return { success: false, error: 'Порт не выбран' };
       }
 
       setIsConnecting(true);
       try {
-        const result = await window.electron.mcuConnect(targetPort, baudRate);
+        const result = await window.electron.mcuConnect({
+          portPath: targetPort,
+          baudRate,
+          transport: selectedTransport,
+          wifi,
+        });
         if (result?.success && result?.status) {
           setStatus((prev) => ({ ...prev, ...result.status }));
-          if (
+          if (selectedTransport === 'wifi-http') {
+            setSelectedPort('');
+          } else if (
             targetPort === '__USB_ALL__' &&
             Array.isArray(result.status.connectedPorts) &&
             result.status.connectedPorts.length > 0
@@ -114,7 +135,7 @@ function useMcuConnection() {
         setIsConnecting(false);
       }
     },
-    [selectedPort, status.portPath],
+    [selectedPort, status.portPath, status.transport],
   );
 
   const disconnect = useCallback(async () => {

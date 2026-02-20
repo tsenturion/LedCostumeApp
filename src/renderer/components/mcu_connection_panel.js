@@ -13,6 +13,7 @@ import {
   Select,
   SimpleGrid,
   Stack,
+  Textarea,
   Text,
   useToast,
 } from '@chakra-ui/react';
@@ -29,10 +30,20 @@ function McuConnectionPanel({
   allowD0 = true,
   onChangeAllowD0,
   onChangeLedPin,
+  transportMode = 'serial-powershell',
+  onChangeTransportMode,
+  wifiSettings = null,
+  onChangeWifiTargets,
+  onChangeWifiProtocol,
+  onChangeWifiPort,
+  onChangeWifiConnectPath,
+  onChangeWifiSendPath,
+  onChangeWifiTimeoutMs,
   title = '',
   compact = false,
 }) {
   const toast = useToast();
+  const isWifiTransport = String(transportMode || '') === 'wifi-http';
   const selectedOrConnectedPort =
     (hasPath(mcu.selectedPort) && mcu.selectedPort) ||
     (hasPath(mcu.status.portPath) && mcu.status.portPath) ||
@@ -40,9 +51,18 @@ function McuConnectionPanel({
   const connectedPorts = Array.isArray(mcu.status?.connectedPorts)
     ? mcu.status.connectedPorts
     : [];
+  const connectedTargets = Array.isArray(mcu.status?.connectedTargets)
+    ? mcu.status.connectedTargets
+    : connectedPorts;
   const connectionStateLabel = (() => {
-    if (mcu.isConnected && connectedPorts.length > 1) {
+    if (mcu.isConnected && isWifiTransport && connectedTargets.length > 1) {
+      return `Подключено Wi-Fi узлов: ${connectedTargets.length}`;
+    }
+    if (mcu.isConnected && !isWifiTransport && connectedPorts.length > 1) {
       return `Подключено USB-портов: ${connectedPorts.length}`;
+    }
+    if (isWifiTransport && connectedTargets.length > 0) {
+      return connectedTargets[0];
     }
     if (hasPath(selectedOrConnectedPort)) {
       return selectedOrConnectedPort;
@@ -51,6 +71,10 @@ function McuConnectionPanel({
   })();
 
   const handleRefreshPorts = useCallback(async () => {
+    if (isWifiTransport) {
+      return;
+    }
+
     const result = await mcu.refreshPorts();
     if (!result?.success) {
       toast({
@@ -60,12 +84,21 @@ function McuConnectionPanel({
         duration: 2200,
       });
     }
-  }, [mcu, toast]);
+  }, [isWifiTransport, mcu, toast]);
 
   const handleConnect = useCallback(async () => {
-    const targetPort = selectedOrConnectedPort;
+    if (isWifiTransport && !hasPath(wifiSettings?.targets)) {
+      toast({
+        title: 'Не заданы Wi-Fi узлы',
+        description: 'Укажите IP/host плат через запятую или новую строку',
+        status: 'warning',
+        duration: 2200,
+      });
+      return;
+    }
 
-    if (!hasPath(targetPort)) {
+    const targetPort = selectedOrConnectedPort;
+    if (!isWifiTransport && !hasPath(targetPort)) {
       toast({
         title: 'Порт не выбран',
         description: 'Выберите USB Serial порт для подключения',
@@ -78,6 +111,8 @@ function McuConnectionPanel({
     const result = await mcu.connect({
       portPath: targetPort,
       baudRate,
+      transport: transportMode,
+      wifi: wifiSettings,
     });
     if (!result?.success) {
       toast({
@@ -89,13 +124,34 @@ function McuConnectionPanel({
       return;
     }
 
+    let resultTargets = [];
+    if (Array.isArray(result?.connectedTargets)) {
+      resultTargets = result.connectedTargets;
+    } else if (Array.isArray(result?.status?.connectedTargets)) {
+      resultTargets = result.status.connectedTargets;
+    }
+    let successDescription = `${targetPort} (${result?.status?.transport || 'transport'})`;
+    if (isWifiTransport) {
+      successDescription =
+        resultTargets.length > 0
+          ? `Подключено узлов: ${resultTargets.length}`
+          : `Транспорт: ${result?.status?.transport || 'wifi-http'}`;
+    }
     toast({
-      title: 'Костюмы подключены',
-      description: `${targetPort} (${result?.status?.transport || 'transport'})`,
+      title: isWifiTransport ? 'Wi-Fi узлы подключены' : 'Костюмы подключены',
+      description: successDescription,
       status: 'success',
       duration: 1500,
     });
-  }, [baudRate, mcu, selectedOrConnectedPort, toast]);
+  }, [
+    baudRate,
+    isWifiTransport,
+    mcu,
+    selectedOrConnectedPort,
+    toast,
+    transportMode,
+    wifiSettings,
+  ]);
 
   const handleConnectAllUsb = useCallback(async () => {
     const result = await mcu.connect({
@@ -165,41 +221,129 @@ function McuConnectionPanel({
         </Text>
       </HStack>
 
-      <FormControl>
-        <FormLabel>USB Serial порт</FormLabel>
-        <HStack>
+      {typeof onChangeTransportMode === 'function' ? (
+        <FormControl maxW="300px">
+          <FormLabel>Транспорт</FormLabel>
           <Select
-            placeholder="USB Serial (например COM3)"
-            value={mcu.selectedPort}
-            onChange={(event) => mcu.setSelectedPort(event.target.value)}
+            value={transportMode}
+            onChange={(event) => onChangeTransportMode(event.target.value)}
           >
-            {mcu.ports.map((portEntry) => (
-              <option key={portEntry.path} value={portEntry.path}>
-                {portEntry.name}
-              </option>
-            ))}
-            {hasPath(mcu.status.portPath) &&
-              !mcu.ports.some(
-                (portEntry) =>
-                  String(portEntry.path).toLowerCase() ===
-                  String(mcu.status.portPath).toLowerCase(),
-              ) && (
-                <option value={mcu.status.portPath}>
-                  {mcu.status.portPath}
-                </option>
-              )}
+            <option value="serial-powershell">USB Serial (COM)</option>
+            <option value="wifi-http">Wi-Fi (HTTP)</option>
           </Select>
-          <Button
-            variant="outline"
-            isLoading={mcu.isLoadingPorts}
-            onClick={handleRefreshPorts}
-          >
-            Обновить порты
-          </Button>
-        </HStack>
-      </FormControl>
+        </FormControl>
+      ) : null}
 
-      {typeof onChangeBaudRate === 'function' ? (
+      {!isWifiTransport ? (
+        <FormControl>
+          <FormLabel>USB Serial порт</FormLabel>
+          <HStack>
+            <Select
+              placeholder="USB Serial (например COM3)"
+              value={mcu.selectedPort}
+              onChange={(event) => mcu.setSelectedPort(event.target.value)}
+            >
+              {mcu.ports.map((portEntry) => (
+                <option key={portEntry.path} value={portEntry.path}>
+                  {portEntry.name}
+                </option>
+              ))}
+              {hasPath(mcu.status.portPath) &&
+                !mcu.ports.some(
+                  (portEntry) =>
+                    String(portEntry.path).toLowerCase() ===
+                    String(mcu.status.portPath).toLowerCase(),
+                ) && (
+                  <option value={mcu.status.portPath}>
+                    {mcu.status.portPath}
+                  </option>
+                )}
+            </Select>
+            <Button
+              variant="outline"
+              isLoading={mcu.isLoadingPorts}
+              onClick={handleRefreshPorts}
+            >
+              Обновить порты
+            </Button>
+          </HStack>
+        </FormControl>
+      ) : (
+        <Stack spacing={2}>
+          <FormControl>
+            <FormLabel>Wi-Fi узлы (IP/host)</FormLabel>
+            <Textarea
+              value={String(wifiSettings?.targets || '')}
+              onChange={(event) => onChangeWifiTargets?.(event.target.value)}
+              minH="84px"
+              placeholder="192.168.1.101, 192.168.1.102&#10;192.168.1.103"
+            />
+          </FormControl>
+          <SimpleGrid columns={{ base: 1, md: 3 }} spacing={2}>
+            <FormControl>
+              <FormLabel fontSize="xs" mb={1}>
+                Протокол
+              </FormLabel>
+              <Select
+                value={String(wifiSettings?.protocol || 'http')}
+                onChange={(event) => onChangeWifiProtocol?.(event.target.value)}
+              >
+                <option value="http">http</option>
+                <option value="https">https</option>
+              </Select>
+            </FormControl>
+            <FormControl>
+              <FormLabel fontSize="xs" mb={1}>
+                Порт
+              </FormLabel>
+              <Input
+                type="number"
+                value={Number(wifiSettings?.port || 80)}
+                onChange={(event) => onChangeWifiPort?.(event.target.value)}
+              />
+            </FormControl>
+            <FormControl>
+              <FormLabel fontSize="xs" mb={1}>
+                Таймаут, мс
+              </FormLabel>
+              <Input
+                type="number"
+                value={Number(wifiSettings?.timeoutMs || 2500)}
+                onChange={(event) =>
+                  onChangeWifiTimeoutMs?.(event.target.value)
+                }
+              />
+            </FormControl>
+          </SimpleGrid>
+          <SimpleGrid columns={{ base: 1, md: 2 }} spacing={2}>
+            <FormControl>
+              <FormLabel fontSize="xs" mb={1}>
+                Путь проверки
+              </FormLabel>
+              <Input
+                value={String(wifiSettings?.connectPath || '/status')}
+                onChange={(event) =>
+                  onChangeWifiConnectPath?.(event.target.value)
+                }
+              />
+            </FormControl>
+            <FormControl>
+              <FormLabel fontSize="xs" mb={1}>
+                Путь отправки
+              </FormLabel>
+              <Input
+                value={String(wifiSettings?.sendPath || '/scenario')}
+                onChange={(event) => onChangeWifiSendPath?.(event.target.value)}
+              />
+            </FormControl>
+          </SimpleGrid>
+          <Text fontSize="xs" color="slate.600">
+            Заготовка рассчитана на HTTP JSON API в прошивке МК.
+          </Text>
+        </Stack>
+      )}
+
+      {!isWifiTransport && typeof onChangeBaudRate === 'function' ? (
         <FormControl maxW="260px">
           <FormLabel>Скорость (baud)</FormLabel>
           <Input
@@ -264,15 +408,19 @@ function McuConnectionPanel({
         ) : (
           <>
             <Button isLoading={mcu.isConnecting} onClick={handleConnect}>
-              Подключить выбранный порт
+              {isWifiTransport
+                ? 'Подключить Wi-Fi узлы'
+                : 'Подключить выбранный порт'}
             </Button>
-            <Button
-              variant="outline"
-              isLoading={mcu.isConnecting}
-              onClick={handleConnectAllUsb}
-            >
-              Подключить все USB-платы
-            </Button>
+            {!isWifiTransport ? (
+              <Button
+                variant="outline"
+                isLoading={mcu.isConnecting}
+                onClick={handleConnectAllUsb}
+              >
+                Подключить все USB-платы
+              </Button>
+            ) : null}
           </>
         )}
         <Text fontSize="sm" color={mcu.isConnected ? 'green.600' : 'slate.600'}>

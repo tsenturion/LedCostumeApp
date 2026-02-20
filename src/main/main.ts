@@ -9,6 +9,9 @@
 import * as pathlib from 'path';
 import os from 'os';
 import { execFile } from 'child_process';
+import * as http from 'http';
+import * as https from 'https';
+import { URL } from 'url';
 import { app, BrowserWindow, shell, ipcMain, dialog } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import log from 'electron-log';
@@ -48,9 +51,16 @@ const APP_DATA_DIRS = {
 };
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav']);
+const MCU_TRANSPORT_SERIAL = 'serial-powershell';
+const MCU_TRANSPORT_WIFI = 'wifi-http';
 const MCU_TRANSPORT_MODE =
-  process.platform === 'win32' ? 'serial-powershell' : 'unsupported';
+  process.platform === 'win32' ? MCU_TRANSPORT_SERIAL : MCU_TRANSPORT_WIFI;
 const DEFAULT_MCU_BAUD_RATE = 115200;
+const DEFAULT_WIFI_PROTOCOL = 'http';
+const DEFAULT_WIFI_PORT = 80;
+const DEFAULT_WIFI_CONNECT_PATH = '/status';
+const DEFAULT_WIFI_SEND_PATH = '/scenario';
+const DEFAULT_WIFI_TIMEOUT_MS = 2500;
 const WEMOS_BOARD_PROFILE = 'wemos-d1-mini-esp8266';
 const WEMOS_PIN_OPTIONS = new Set([
   'D0',
@@ -70,9 +80,11 @@ const DEFAULT_WEMOS_LED_PIN_MAP = Object.freeze({
   channel4: 'D5',
   channel5: 'D1',
 });
-const MCU_PROTOCOL_NAME = 'usb-serial-jsonl-v1';
+const MCU_SERIAL_PROTOCOL_NAME = 'usb-serial-jsonl-v1';
+const MCU_SERIAL_PROTOCOL_FRAMING = 'newline-delimited-json';
+const MCU_WIFI_PROTOCOL_NAME = 'wifi-http-json-v1';
+const MCU_WIFI_PROTOCOL_FRAMING = 'http-json-post';
 const MCU_PROTOCOL_ENCODING = 'utf-8';
-const MCU_PROTOCOL_FRAMING = 'newline-delimited-json';
 const MCU_LOG_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_runtime.jsonl');
 const MCU_STATE_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_state.json');
 const MCU_LOG_ROTATE_BYTES = 8 * 1024 * 1024;
@@ -85,17 +97,55 @@ type SerialPortEntry = {
   name: string;
 };
 
-type SerialPowerShellResult = {
+type McuTransportMode = typeof MCU_TRANSPORT_SERIAL | typeof MCU_TRANSPORT_WIFI;
+
+type McuWifiProtocol = 'http' | 'https';
+
+type McuWifiConfig = {
+  targets: string[];
+  protocol: McuWifiProtocol;
+  port: number;
+  connectPath: string;
+  sendPath: string;
+  timeoutMs: number;
+};
+
+type McuWifiTarget = {
+  id: string;
+  host: string;
+  protocol: McuWifiProtocol;
+  port: number;
+  connectPath: string;
+  sendPath: string;
+  timeoutMs: number;
+  connectUrl: string;
+  sendUrl: string;
+};
+
+type McuTransferResult = {
   success: boolean;
   error?: string;
   bytesWritten?: number;
   response?: string;
+  statusCode?: number;
+  bytesRead?: number;
 };
 
 const mcuConnectionState = {
   connected: false,
+  transport: MCU_TRANSPORT_MODE as McuTransportMode,
   portPath: '',
   connectedPorts: [] as string[],
+  connectedTargets: [] as string[],
+  wifiTargets: [] as McuWifiTarget[],
+  wifi: {
+    targets: [] as string[],
+    protocol: DEFAULT_WIFI_PROTOCOL as McuWifiProtocol,
+    port: DEFAULT_WIFI_PORT,
+    connectPath: DEFAULT_WIFI_CONNECT_PATH,
+    sendPath: DEFAULT_WIFI_SEND_PATH,
+    timeoutMs: DEFAULT_WIFI_TIMEOUT_MS,
+  },
   baudRate: DEFAULT_MCU_BAUD_RATE,
   connectedAt: null as string | null,
 };
@@ -126,6 +176,166 @@ const ensureDataDirectories = () => {
   });
 };
 
+const normalizeMcuTransportMode = (rawTransport: unknown): McuTransportMode => {
+  const normalized = String(rawTransport || '')
+    .trim()
+    .toLowerCase();
+
+  if (normalized === MCU_TRANSPORT_WIFI) {
+    return MCU_TRANSPORT_WIFI;
+  }
+
+  return MCU_TRANSPORT_SERIAL;
+};
+
+const normalizeWifiProtocol = (rawProtocol: unknown): McuWifiProtocol => {
+  const normalized = String(rawProtocol || '')
+    .trim()
+    .toLowerCase();
+
+  return normalized === 'https' ? 'https' : 'http';
+};
+
+const normalizeHttpPath = (rawPath: unknown, fallbackPath: string) => {
+  const normalized = String(rawPath || '').trim();
+  if (!normalized) {
+    return fallbackPath;
+  }
+
+  return normalized.startsWith('/') ? normalized : `/${normalized}`;
+};
+
+const resolvePositiveInteger = (
+  rawValue: unknown,
+  fallbackValue: number,
+  minValue = 1,
+) => {
+  const parsed = Number(rawValue);
+  if (Number.isFinite(parsed) && parsed >= minValue) {
+    return Math.floor(parsed);
+  }
+
+  return fallbackValue;
+};
+
+const splitWifiTargets = (rawTargets: unknown) => {
+  if (Array.isArray(rawTargets)) {
+    return rawTargets
+      .map((entry) => String(entry || '').trim())
+      .filter((entry) => entry.length > 0);
+  }
+
+  return String(rawTargets || '')
+    .split(/[\n,; ]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+};
+
+const parseWifiTargetHostPort = (target: string, fallbackPort: number) => {
+  const directUrlMatch = /^https?:\/\//i.test(target);
+  if (directUrlMatch) {
+    try {
+      const parsed = new URL(target);
+      const host = String(parsed.hostname || '').trim();
+      const port = resolvePositiveInteger(
+        parsed.port || '',
+        parsed.protocol === 'https:' ? 443 : fallbackPort,
+      );
+      if (!host) {
+        return null;
+      }
+
+      return {
+        host,
+        port,
+      };
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  const match = String(target).match(/^([^:\s/]+):(\d{1,5})$/);
+  if (match) {
+    return {
+      host: String(match[1]).trim(),
+      port: resolvePositiveInteger(match[2], fallbackPort),
+    };
+  }
+
+  return {
+    host: String(target || '').trim(),
+    port: fallbackPort,
+  };
+};
+
+const normalizeWifiConfig = (rawWifi: any): McuWifiConfig => {
+  const protocol = normalizeWifiProtocol(rawWifi?.protocol);
+  const defaultPort = protocol === 'https' ? 443 : DEFAULT_WIFI_PORT;
+  const targets = Array.from(new Set(splitWifiTargets(rawWifi?.targets)));
+
+  return {
+    targets,
+    protocol,
+    port: resolvePositiveInteger(rawWifi?.port, defaultPort),
+    connectPath: normalizeHttpPath(
+      rawWifi?.connectPath,
+      DEFAULT_WIFI_CONNECT_PATH,
+    ),
+    sendPath: normalizeHttpPath(rawWifi?.sendPath, DEFAULT_WIFI_SEND_PATH),
+    timeoutMs: resolvePositiveInteger(
+      rawWifi?.timeoutMs,
+      DEFAULT_WIFI_TIMEOUT_MS,
+      200,
+    ),
+  };
+};
+
+const buildWifiTargets = (wifiConfig: McuWifiConfig): McuWifiTarget[] => {
+  const targets: McuWifiTarget[] = [];
+  const seenIds = new Set<string>();
+
+  wifiConfig.targets.forEach((rawTarget) => {
+    const parsed = parseWifiTargetHostPort(rawTarget, wifiConfig.port);
+    if (!parsed || !parsed.host) {
+      return;
+    }
+
+    const targetUrl = `${wifiConfig.protocol}://${parsed.host}:${parsed.port}`;
+    if (seenIds.has(targetUrl)) {
+      return;
+    }
+    seenIds.add(targetUrl);
+
+    targets.push({
+      id: targetUrl,
+      host: parsed.host,
+      protocol: wifiConfig.protocol,
+      port: parsed.port,
+      connectPath: wifiConfig.connectPath,
+      sendPath: wifiConfig.sendPath,
+      timeoutMs: wifiConfig.timeoutMs,
+      connectUrl: `${targetUrl}${wifiConfig.connectPath}`,
+      sendUrl: `${targetUrl}${wifiConfig.sendPath}`,
+    });
+  });
+
+  return targets;
+};
+
+const getProtocolByTransport = (transport: McuTransportMode) => {
+  if (transport === MCU_TRANSPORT_WIFI) {
+    return {
+      name: MCU_WIFI_PROTOCOL_NAME,
+      framing: MCU_WIFI_PROTOCOL_FRAMING,
+    };
+  }
+
+  return {
+    name: MCU_SERIAL_PROTOCOL_NAME,
+    framing: MCU_SERIAL_PROTOCOL_FRAMING,
+  };
+};
+
 const isLikelyUsbSerialPort = (portEntry: SerialPortEntry) => {
   const portName = `${String(portEntry?.name || '')} ${String(
     portEntry?.path || '',
@@ -136,11 +346,16 @@ const isLikelyUsbSerialPort = (portEntry: SerialPortEntry) => {
 
 const getMcuStatusSnapshot = () => ({
   connected: mcuConnectionState.connected,
+  transport: mcuConnectionState.transport,
   portPath: mcuConnectionState.portPath,
   connectedPorts: mcuConnectionState.connectedPorts,
+  connectedTargets: mcuConnectionState.connectedTargets,
   baudRate: mcuConnectionState.baudRate,
+  wifi: {
+    ...mcuConnectionState.wifi,
+    targets: mcuConnectionState.wifi.targets,
+  },
   connectedAt: mcuConnectionState.connectedAt,
-  transport: MCU_TRANSPORT_MODE,
 });
 
 const buildDriverDiagnostics = (ports: SerialPortEntry[] = []) => {
@@ -192,14 +407,15 @@ const persistMcuStateFile = (
   lastEvent: string,
   details: Record<string, unknown>,
 ) => {
+  const protocol = getProtocolByTransport(mcuConnectionState.transport);
   const statePayload = {
     updatedAt: new Date().toISOString(),
     lastEvent,
     status: getMcuStatusSnapshot(),
     protocol: {
-      name: MCU_PROTOCOL_NAME,
+      name: protocol.name,
       encoding: MCU_PROTOCOL_ENCODING,
-      framing: MCU_PROTOCOL_FRAMING,
+      framing: protocol.framing,
     },
     metrics: mcuRuntimeMetrics,
     details,
@@ -220,15 +436,16 @@ const writeMcuLog = (
   try {
     ensureDirectory(APP_DATA_DIRS.logs);
     rotateMcuLogIfNeeded();
+    const protocol = getProtocolByTransport(mcuConnectionState.transport);
 
     const entry = {
       timestamp: new Date().toISOString(),
       level,
       event,
       protocol: {
-        name: MCU_PROTOCOL_NAME,
+        name: protocol.name,
         encoding: MCU_PROTOCOL_ENCODING,
-        framing: MCU_PROTOCOL_FRAMING,
+        framing: protocol.framing,
       },
       status: getMcuStatusSnapshot(),
       details,
@@ -295,7 +512,7 @@ const runPowerShellScript = async (script: string) => {
 const parsePowerShellResult = (
   rawOutput: string,
   fallbackError: string,
-): SerialPowerShellResult => {
+): McuTransferResult => {
   if (!isValidPath(rawOutput)) {
     return {
       success: false,
@@ -326,11 +543,11 @@ const parsePowerShellResult = (
 const probeSerialPortWindows = async (
   portPath: string,
   baudRate: number,
-): Promise<SerialPowerShellResult> => {
+): Promise<McuTransferResult> => {
   writeMcuLog('mcu.port.probe.request', {
     portPath,
     baudRate,
-    transport: MCU_TRANSPORT_MODE,
+    transport: MCU_TRANSPORT_SERIAL,
   });
 
   if (process.platform !== 'win32') {
@@ -424,7 +641,7 @@ const transmitPayloadToSerialWindows = async ({
   portPath: string;
   baudRate: number;
   payloadText: string;
-}): Promise<SerialPowerShellResult> => {
+}): Promise<McuTransferResult> => {
   writeMcuLog('mcu.tx.request', {
     portPath,
     baudRate,
@@ -563,6 +780,209 @@ $result | ConvertTo-Json -Compress
       error: errorMessage,
     };
   }
+};
+
+const runHttpRequest = async ({
+  url,
+  method,
+  bodyText,
+  timeoutMs,
+  headers = {},
+}: {
+  url: string;
+  method: 'GET' | 'POST';
+  bodyText?: string;
+  timeoutMs: number;
+  headers?: Record<string, string>;
+}): Promise<McuTransferResult> => {
+  try {
+    const targetUrl = new URL(url);
+    const transportModule = targetUrl.protocol === 'https:' ? https : http;
+    const requestBody = isValidPath(bodyText) ? bodyText : '';
+
+    const responsePayload = await new Promise<{
+      statusCode: number;
+      responseText: string;
+    }>((resolve, reject) => {
+      const req = transportModule.request(
+        targetUrl,
+        {
+          method,
+          headers: {
+            Accept: 'application/json, text/plain, */*',
+            ...(requestBody
+              ? {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'Content-Length': String(
+                    Buffer.byteLength(requestBody, 'utf8'),
+                  ),
+                }
+              : {}),
+            ...headers,
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk) => {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          });
+          res.on('end', () => {
+            resolve({
+              statusCode: Number(res.statusCode || 0),
+              responseText: Buffer.concat(chunks).toString('utf8'),
+            });
+          });
+        },
+      );
+
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error(`Таймаут HTTP-запроса (${timeoutMs} мс)`));
+      });
+
+      req.on('error', (error) => {
+        reject(error);
+      });
+
+      if (requestBody) {
+        req.write(requestBody);
+      }
+
+      req.end();
+    });
+
+    return {
+      success: responsePayload.statusCode > 0,
+      statusCode: responsePayload.statusCode,
+      response: responsePayload.responseText,
+      bytesWritten: requestBody ? Buffer.byteLength(requestBody, 'utf8') : 0,
+      bytesRead: Buffer.byteLength(responsePayload.responseText || '', 'utf8'),
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: String(
+        error?.message || error || 'HTTP-запрос завершился ошибкой',
+      ),
+      statusCode: 0,
+      bytesWritten: isValidPath(bodyText)
+        ? Buffer.byteLength(bodyText, 'utf8')
+        : 0,
+      bytesRead: 0,
+    };
+  }
+};
+
+const probeWifiTarget = async (
+  target: McuWifiTarget,
+): Promise<McuTransferResult> => {
+  writeMcuLog('mcu.wifi.probe.request', {
+    targetId: target.id,
+    connectUrl: target.connectUrl,
+    timeoutMs: target.timeoutMs,
+  });
+
+  const probeResult = await runHttpRequest({
+    url: target.connectUrl,
+    method: 'GET',
+    timeoutMs: target.timeoutMs,
+  });
+  const responsePreview = String(probeResult.response || '').slice(0, 300);
+  const probeSuccess =
+    Boolean(probeResult.success) &&
+    Number(probeResult.statusCode || 0) > 0 &&
+    Number(probeResult.statusCode || 0) < 500;
+
+  if (!probeSuccess && isValidPath(probeResult.error)) {
+    markMcuError(String(probeResult.error));
+  }
+
+  writeMcuLog(
+    'mcu.wifi.probe.result',
+    {
+      targetId: target.id,
+      connectUrl: target.connectUrl,
+      success: probeSuccess,
+      statusCode: probeResult.statusCode || 0,
+      responsePreview,
+      rxBytes: probeResult.bytesRead || 0,
+      powerState: probeSuccess
+        ? 'network-link-active'
+        : 'unknown-or-no-network-link',
+      error: probeResult.error || '',
+    },
+    probeSuccess ? 'info' : 'warn',
+  );
+
+  return {
+    ...probeResult,
+    success: probeSuccess,
+  };
+};
+
+const transmitPayloadToWifiTarget = async ({
+  target,
+  payloadText,
+}: {
+  target: McuWifiTarget;
+  payloadText: string;
+}): Promise<McuTransferResult> => {
+  writeMcuLog('mcu.wifi.tx.request', {
+    targetId: target.id,
+    sendUrl: target.sendUrl,
+    payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
+    timeoutMs: target.timeoutMs,
+  });
+
+  const response = await runHttpRequest({
+    url: target.sendUrl,
+    method: 'POST',
+    bodyText: payloadText,
+    timeoutMs: target.timeoutMs,
+  });
+
+  const responseText = String(response.response || '');
+  const responseBytes = Buffer.byteLength(responseText, 'utf8');
+  const success =
+    Boolean(response.success) &&
+    Number(response.statusCode || 0) >= 200 &&
+    Number(response.statusCode || 0) < 300;
+  if (success) {
+    mcuRuntimeMetrics.txMessages += 1;
+    mcuRuntimeMetrics.txBytes += Number(
+      response.bytesWritten || Buffer.byteLength(payloadText, 'utf8'),
+    );
+    if (responseBytes > 0) {
+      mcuRuntimeMetrics.rxMessages += 1;
+      mcuRuntimeMetrics.rxBytes += responseBytes;
+    }
+    mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+  } else if (isValidPath(response.error)) {
+    markMcuError(String(response.error));
+  }
+
+  writeMcuLog(
+    'mcu.wifi.tx.result',
+    {
+      targetId: target.id,
+      sendUrl: target.sendUrl,
+      success,
+      statusCode: response.statusCode || 0,
+      sentBytes:
+        response.bytesWritten || Buffer.byteLength(payloadText, 'utf8'),
+      rxBytes: responseBytes,
+      responsePreview: responseText.slice(0, 400),
+      dataTransmitted: success,
+      dataReceivedFromMcu: responseBytes > 0,
+      error: response.error || '',
+    },
+    success ? 'info' : 'warn',
+  );
+
+  return {
+    ...response,
+    success,
+    response: responseText,
+  };
 };
 
 const normalizeWemosPinName = (rawPin: unknown, fallbackPin: string) => {
@@ -1078,7 +1498,7 @@ ipcMain.handle('mcu:list-ports', async () => {
     success: true,
     ports,
     driverDiagnostics,
-    transport: MCU_TRANSPORT_MODE,
+    transport: mcuConnectionState.transport,
   };
 });
 
@@ -1093,29 +1513,145 @@ ipcMain.handle('mcu:status', async () => {
   };
 });
 
-ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
+ipcMain.handle('mcu:connect', async (event, payload) => {
+  const normalizedPayload =
+    payload && typeof payload === 'object' ? payload : {};
+  const transport = normalizeMcuTransportMode(normalizedPayload.transport);
+  const normalizedBaudRate = resolveBaudRate(normalizedPayload.baudRate);
+  const normalizedPortPath = isValidPath(normalizedPayload.portPath)
+    ? String(normalizedPayload.portPath).trim()
+    : '';
+  const wifiConfig = normalizeWifiConfig(normalizedPayload.wifi);
+
   mcuRuntimeMetrics.connectionAttempts += 1;
   mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
   writeMcuLog('mcu.connect.request', {
-    portPath,
-    baudRate,
+    transport,
+    portPath: normalizedPortPath,
+    baudRate: normalizedBaudRate,
+    wifiConfig: {
+      ...wifiConfig,
+      targets: wifiConfig.targets,
+    },
   });
 
-  if (!isValidPath(portPath)) {
+  mcuConnectionState.transport = transport;
+  mcuConnectionState.wifi = wifiConfig;
+  mcuConnectionState.baudRate = normalizedBaudRate;
+  mcuConnectionState.connected = false;
+  mcuConnectionState.portPath = '';
+  mcuConnectionState.connectedPorts = [];
+  mcuConnectionState.connectedTargets = [];
+  mcuConnectionState.wifiTargets = [];
+  mcuConnectionState.connectedAt = null;
+
+  if (transport === MCU_TRANSPORT_WIFI) {
+    const wifiTargets = buildWifiTargets(wifiConfig);
+    if (!wifiTargets.length) {
+      markMcuError('Не заданы Wi-Fi узлы подключения');
+      mcuRuntimeMetrics.connectionFailed += 1;
+      writeMcuLog(
+        'mcu.connect.rejected',
+        {
+          reason: 'empty-wifi-targets',
+          transport,
+        },
+        'warn',
+      );
+      return {
+        success: false,
+        error:
+          'Не заданы Wi-Fi узлы. Укажите IP/host плат в настройках подключения.',
+      };
+    }
+
+    const probeResults = await Promise.all(
+      wifiTargets.map(async (wifiTarget) => {
+        const probeResult = await probeWifiTarget(wifiTarget);
+        return {
+          target: wifiTarget,
+          probeResult,
+        };
+      }),
+    );
+    const successfulTargets = probeResults
+      .filter((entry) => entry.probeResult.success)
+      .map((entry) => entry.target);
+    const failedTargets = probeResults
+      .filter((entry) => !entry.probeResult.success)
+      .map((entry) => ({
+        target: entry.target.id,
+        error:
+          entry.probeResult.error || 'Не удалось связаться с узлом по Wi-Fi',
+        statusCode: Number(entry.probeResult.statusCode || 0),
+      }));
+
+    if (!successfulTargets.length) {
+      markMcuError(
+        failedTargets[0]?.error || 'Не удалось подключиться к Wi-Fi узлам',
+      );
+      mcuRuntimeMetrics.connectionFailed += 1;
+      writeMcuLog(
+        'mcu.connect.failed',
+        {
+          transport,
+          requestedTargets: wifiTargets.map((target) => target.id),
+          failedTargets,
+        },
+        'error',
+      );
+      return {
+        success: false,
+        error:
+          failedTargets[0]?.error || 'Не удалось подключиться к Wi-Fi узлам',
+        failedTargets,
+      };
+    }
+
+    mcuConnectionState.connected = true;
+    mcuConnectionState.portPath = successfulTargets[0].id;
+    mcuConnectionState.connectedPorts = successfulTargets.map(
+      (target) => target.id,
+    );
+    mcuConnectionState.connectedTargets = successfulTargets.map(
+      (target) => target.id,
+    );
+    mcuConnectionState.wifiTargets = successfulTargets;
+    mcuConnectionState.baudRate = normalizedBaudRate;
+    mcuConnectionState.connectedAt = new Date().toISOString();
+    mcuRuntimeMetrics.connectionSuccess += 1;
+    mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+    writeMcuLog('mcu.connect.success', {
+      transport,
+      connectedTargets: mcuConnectionState.connectedTargets,
+      failedTargets,
+      physicalConnection: 'wifi',
+      protocol: getProtocolByTransport(MCU_TRANSPORT_WIFI),
+    });
+
+    return {
+      success: true,
+      connectedPorts: mcuConnectionState.connectedPorts,
+      connectedTargets: mcuConnectionState.connectedTargets,
+      failedTargets,
+      status: getMcuStatus(),
+    };
+  }
+
+  if (!isValidPath(normalizedPortPath)) {
     markMcuError('Port path is required');
     mcuRuntimeMetrics.connectionFailed += 1;
     writeMcuLog(
       'mcu.connect.rejected',
       {
         reason: 'empty-port-path',
+        transport,
       },
       'warn',
     );
     return { success: false, error: 'Port path is required' };
   }
 
-  const normalizedPortPath = String(portPath).trim();
-  const normalizedBaudRate = resolveBaudRate(baudRate);
   let targetPorts: string[] = [normalizedPortPath];
   let scannedPorts: SerialPortEntry[] = [];
 
@@ -1139,6 +1675,7 @@ ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
         requested: normalizedPortPath,
         scannedPortsCount: scannedPorts.length,
         driverDiagnostics: buildDriverDiagnostics(scannedPorts),
+        transport,
       },
       'warn',
     );
@@ -1189,6 +1726,7 @@ ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
             ? 'likely-powered-via-usb'
             : 'unknown-or-no-serial-link',
         })),
+        transport,
       },
       'error',
     );
@@ -1205,12 +1743,15 @@ ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
   const [firstSuccessfulPort] = successfulPorts;
   mcuConnectionState.portPath = firstSuccessfulPort;
   mcuConnectionState.connectedPorts = successfulPorts;
+  mcuConnectionState.connectedTargets = [];
+  mcuConnectionState.wifiTargets = [];
   mcuConnectionState.baudRate = normalizedBaudRate;
   mcuConnectionState.connectedAt = new Date().toISOString();
   mcuRuntimeMetrics.connectionSuccess += 1;
   mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
   writeMcuLog('mcu.connect.success', {
     requested: normalizedPortPath,
+    transport,
     baudRate: normalizedBaudRate,
     connectedPorts: successfulPorts,
     failedPorts,
@@ -1229,6 +1770,7 @@ ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
   return {
     success: true,
     connectedPorts: successfulPorts,
+    connectedTargets: [],
     failedPorts,
     status: getMcuStatus(),
   };
@@ -1239,6 +1781,8 @@ ipcMain.handle('mcu:disconnect', async () => {
   mcuConnectionState.connected = false;
   mcuConnectionState.portPath = '';
   mcuConnectionState.connectedPorts = [];
+  mcuConnectionState.connectedTargets = [];
+  mcuConnectionState.wifiTargets = [];
   mcuConnectionState.baudRate = DEFAULT_MCU_BAUD_RATE;
   mcuConnectionState.connectedAt = null;
   mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
@@ -1255,13 +1799,25 @@ ipcMain.handle('mcu:disconnect', async () => {
 ipcMain.handle(
   'mcu:send-scenario',
   async (event, { scenarioData, mode, deviceConfig }) => {
+    const normalizedMode = isValidPath(mode) ? mode : 'upload';
+    const requestedTransport = normalizeMcuTransportMode(
+      deviceConfig?.transport || mcuConnectionState.transport,
+    );
+    const activeTransport = mcuConnectionState.connected
+      ? normalizeMcuTransportMode(mcuConnectionState.transport)
+      : requestedTransport;
+    const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
+
     mcuRuntimeMetrics.sendAttempts += 1;
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
     writeMcuLog('mcu.send.request', {
-      mode: isValidPath(mode) ? mode : 'upload',
+      mode: normalizedMode,
+      transport: activeTransport,
       rows: Array.isArray(scenarioData) ? scenarioData.length : -1,
       connectedPorts: mcuConnectionState.connectedPorts,
+      connectedTargets: mcuConnectionState.connectedTargets,
       baudRate: mcuConnectionState.baudRate,
+      wifiConfig: normalizedWifiConfig,
     });
 
     if (!mcuConnectionState.connected) {
@@ -1292,7 +1848,7 @@ ipcMain.handle(
       );
       return {
         success: false,
-        error: 'Scenario data must be an array',
+        error: 'Сценарий должен быть массивом',
       };
     }
 
@@ -1300,13 +1856,20 @@ ipcMain.handle(
       ensureDataDirectories();
       ensureDirectory(APP_DATA_DIRS.deviceOutbox);
       const normalizedDeviceConfig = normalizeMcuDeviceConfig(deviceConfig);
+      const protocol = getProtocolByTransport(activeTransport);
 
       const payload = {
         protocolVersion: 1,
         createdAt: new Date().toISOString(),
-        mode: isValidPath(mode) ? mode : 'upload',
+        mode: normalizedMode,
+        transport: activeTransport,
         connection: getMcuStatus(),
-        deviceConfig: normalizedDeviceConfig,
+        deviceConfig: {
+          ...normalizedDeviceConfig,
+          transport: activeTransport,
+          wifi: normalizedWifiConfig,
+        },
+        protocol,
         scenario: scenarioData,
         hardware: {
           board: 'Wemos D1 mini (ESP8266)',
@@ -1318,65 +1881,113 @@ ipcMain.handle(
       };
 
       const payloadText = JSON.stringify(payload);
-      const targetPorts = Array.from(
-        new Set(
-          mcuConnectionState.connectedPorts.length > 0
-            ? mcuConnectionState.connectedPorts
-            : [mcuConnectionState.portPath].filter((port) => isValidPath(port)),
-        ),
-      );
-      if (!targetPorts.length) {
-        markMcuError('Нет активных USB serial портов');
-        mcuRuntimeMetrics.sendFailed += 1;
-        writeMcuLog(
-          'mcu.send.no-target-ports',
-          {
-            mode: payload.mode,
-          },
-          'warn',
+      let transmissionResults: {
+        portPath: string;
+        transferResult: McuTransferResult;
+      }[] = [];
+      if (activeTransport === MCU_TRANSPORT_WIFI) {
+        const targetWifiNodes =
+          mcuConnectionState.wifiTargets.length > 0
+            ? mcuConnectionState.wifiTargets
+            : buildWifiTargets(normalizedWifiConfig);
+        if (!targetWifiNodes.length) {
+          markMcuError('Нет активных Wi-Fi узлов для отправки');
+          mcuRuntimeMetrics.sendFailed += 1;
+          writeMcuLog(
+            'mcu.send.no-target-ports',
+            {
+              mode: payload.mode,
+              transport: activeTransport,
+            },
+            'warn',
+          );
+          return {
+            success: false,
+            error:
+              'Нет активных Wi-Fi узлов. Выполните подключение к устройствам заново.',
+            transport: activeTransport,
+            status: getMcuStatus(),
+          };
+        }
+
+        transmissionResults = await Promise.all(
+          targetWifiNodes.map(async (target) => {
+            const transferResult = await transmitPayloadToWifiTarget({
+              target,
+              payloadText,
+            });
+            return {
+              portPath: target.id,
+              transferResult,
+            };
+          }),
         );
-        return {
-          success: false,
-          error:
-            'Нет активных USB serial портов. Выполните подключение к платам заново.',
-          transport: MCU_TRANSPORT_MODE,
-          status: getMcuStatus(),
-        };
+      } else {
+        const targetPorts = Array.from(
+          new Set(
+            mcuConnectionState.connectedPorts.length > 0
+              ? mcuConnectionState.connectedPorts
+              : [mcuConnectionState.portPath].filter((port) =>
+                  isValidPath(port),
+                ),
+          ),
+        );
+        if (!targetPorts.length) {
+          markMcuError('Нет активных USB serial портов');
+          mcuRuntimeMetrics.sendFailed += 1;
+          writeMcuLog(
+            'mcu.send.no-target-ports',
+            {
+              mode: payload.mode,
+              transport: activeTransport,
+            },
+            'warn',
+          );
+          return {
+            success: false,
+            error:
+              'Нет активных USB serial портов. Выполните подключение к платам заново.',
+            transport: activeTransport,
+            status: getMcuStatus(),
+          };
+        }
+
+        transmissionResults = await Promise.all(
+          targetPorts.map(async (targetPortPath) => {
+            const transferResult = await transmitPayloadToSerialWindows({
+              portPath: targetPortPath,
+              baudRate: mcuConnectionState.baudRate,
+              payloadText,
+            });
+
+            return {
+              portPath: targetPortPath,
+              transferResult,
+            };
+          }),
+        );
       }
 
-      const transmissionResults = await Promise.all(
-        targetPorts.map(async (targetPortPath) => {
-          const serialResult = await transmitPayloadToSerialWindows({
-            portPath: targetPortPath,
-            baudRate: mcuConnectionState.baudRate,
-            payloadText,
-          });
-
-          return {
-            portPath: targetPortPath,
-            serialResult,
-          };
-        }),
-      );
       const sentPorts: {
         portPath: string;
         bytesWritten: number;
         response: string;
       }[] = transmissionResults
-        .filter((entry) => entry.serialResult.success)
+        .filter((entry) => entry.transferResult.success)
         .map((entry) => ({
           portPath: entry.portPath,
           bytesWritten:
-            entry.serialResult.bytesWritten || Buffer.byteLength(payloadText),
-          response: entry.serialResult.response || '',
+            entry.transferResult.bytesWritten || Buffer.byteLength(payloadText),
+          response: entry.transferResult.response || '',
         }));
       const failedPorts: { portPath: string; error: string }[] =
         transmissionResults
-          .filter((entry) => !entry.serialResult.success)
+          .filter((entry) => !entry.transferResult.success)
           .map((entry) => ({
             portPath: entry.portPath,
             error:
-              entry.serialResult.error || 'Не удалось отправить данные в порт',
+              entry.transferResult.error ||
+              'Не удалось отправить данные в целевое устройство',
           }));
       if (!sentPorts.length) {
         markMcuError(
@@ -1388,12 +1999,16 @@ ipcMain.handle(
           'mcu.send.failed',
           {
             mode: payload.mode,
-            targetPorts,
+            transport: activeTransport,
+            targetPorts: transmissionResults.map((entry) => entry.portPath),
             failedPorts,
             payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
             dataTransmitted: false,
             dataReceivedFromMcu: false,
-            powerState: 'unknown-or-no-serial-link',
+            powerState:
+              activeTransport === MCU_TRANSPORT_WIFI
+                ? 'unknown-or-no-network-link'
+                : 'unknown-or-no-serial-link',
           },
           'error',
         );
@@ -1402,7 +2017,7 @@ ipcMain.handle(
           error:
             failedPorts[0]?.error ||
             'Не удалось отправить данные ни на одну плату',
-          transport: MCU_TRANSPORT_MODE,
+          transport: activeTransport,
           status: getMcuStatus(),
           failedPorts,
         };
@@ -1418,6 +2033,7 @@ ipcMain.handle(
           {
             ...payload,
             transmission: {
+              transport: activeTransport,
               sentPorts,
               failedPorts,
             },
@@ -1439,22 +2055,27 @@ ipcMain.handle(
       mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
       writeMcuLog('mcu.send.success', {
         mode: payload.mode,
+        transport: activeTransport,
         payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
         sentPorts: sentPorts.map((sentPort) => ({
           portPath: sentPort.portPath,
           bytesWritten: sentPort.bytesWritten,
           responsePreview: sentPort.response.slice(0, 240),
           responsePresent: isValidPath(sentPort.response),
-          powerState: 'likely-powered-via-usb',
+          powerState:
+            activeTransport === MCU_TRANSPORT_WIFI
+              ? 'network-link-active'
+              : 'likely-powered-via-usb',
         })),
         failedPorts,
         dataTransmitted: true,
         dataReceivedFromMcu: responsesReceived.length > 0,
         responsePorts: responsesReceived.map((entry) => entry.portPath),
         totalSentBytes,
-        protocol: MCU_PROTOCOL_NAME,
+        protocol: protocol.name,
         auditFilePath,
-        connectionType: 'usb-serial',
+        connectionType:
+          activeTransport === MCU_TRANSPORT_WIFI ? 'wifi-http' : 'usb-serial',
       });
 
       return {
@@ -1468,9 +2089,13 @@ ipcMain.handle(
         sentPorts: sentPorts.map((sentPort) => sentPort.portPath),
         failedPorts,
         auditFilePath,
-        transport: MCU_TRANSPORT_MODE,
+        transport: activeTransport,
         rows: scenarioData.length,
-        deviceConfig: normalizedDeviceConfig,
+        deviceConfig: {
+          ...normalizedDeviceConfig,
+          transport: activeTransport,
+          wifi: normalizedWifiConfig,
+        },
         status: getMcuStatus(),
       };
     } catch (error: any) {
@@ -1604,15 +2229,16 @@ const createWindow = async () => {
 const logInitialMcuDiagnostics = async () => {
   const ports = await listWindowsSerialPorts();
   const driverDiagnostics = buildDriverDiagnostics(ports);
+  const protocol = getProtocolByTransport(mcuConnectionState.transport);
   writeMcuLog('mcu.runtime.start', {
     appVersion: app.getVersion(),
     platform: process.platform,
     nodeVersion: process.version,
-    transport: MCU_TRANSPORT_MODE,
+    transport: mcuConnectionState.transport,
     protocol: {
-      name: MCU_PROTOCOL_NAME,
+      name: protocol.name,
       encoding: MCU_PROTOCOL_ENCODING,
-      framing: MCU_PROTOCOL_FRAMING,
+      framing: protocol.framing,
     },
     driverDiagnostics,
     status: getMcuStatus(),

@@ -33,6 +33,8 @@ function SettingsPage({ settingsApi, mcu }) {
 
         <McuConnectionPanel
           mcu={mcu}
+          transportMode={settingsApi.settings.mcu.transport}
+          onChangeTransportMode={settingsApi.setMcuTransport}
           baudRate={settingsApi.settings.mcu.baudRate}
           onChangeBaudRate={settingsApi.setMcuBaudRate}
           boardProfile={settingsApi.settings.mcu.boardProfile}
@@ -42,6 +44,13 @@ function SettingsPage({ settingsApi, mcu }) {
           allowD0={settingsApi.settings.mcu.allowD0}
           onChangeAllowD0={settingsApi.setMcuAllowD0}
           onChangeLedPin={settingsApi.setMcuLedPin}
+          wifiSettings={settingsApi.settings.mcu.wifi}
+          onChangeWifiTargets={settingsApi.setMcuWifiTargets}
+          onChangeWifiProtocol={settingsApi.setMcuWifiProtocol}
+          onChangeWifiPort={settingsApi.setMcuWifiPort}
+          onChangeWifiConnectPath={settingsApi.setMcuWifiConnectPath}
+          onChangeWifiSendPath={settingsApi.setMcuWifiSendPath}
+          onChangeWifiTimeoutMs={settingsApi.setMcuWifiTimeoutMs}
           title="Настройки подключения костюмов (МК)"
         />
 

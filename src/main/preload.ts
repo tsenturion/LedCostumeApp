@@ -19,8 +19,26 @@ const electronHandler = {
     ipcRenderer.invoke('create-scenario-archive', { scenarioPath }),
   mcuListPorts: () => ipcRenderer.invoke('mcu:list-ports'),
   mcuStatus: () => ipcRenderer.invoke('mcu:status'),
-  mcuConnect: (portPath: string, baudRate?: number) =>
-    ipcRenderer.invoke('mcu:connect', { portPath, baudRate }),
+  mcuConnect: (
+    payloadOrPortPath:
+      | {
+          portPath?: string;
+          baudRate?: number;
+          transport?: string;
+          wifi?: any;
+        }
+      | string,
+    baudRate?: number,
+  ) => {
+    if (typeof payloadOrPortPath === 'string') {
+      return ipcRenderer.invoke('mcu:connect', {
+        portPath: payloadOrPortPath,
+        baudRate,
+      });
+    }
+
+    return ipcRenderer.invoke('mcu:connect', payloadOrPortPath || {});
+  },
   mcuDisconnect: () => ipcRenderer.invoke('mcu:disconnect'),
   mcuSendScenario: (scenarioData: any[], mode?: string, deviceConfig?: any) =>
     ipcRenderer.invoke('mcu:send-scenario', {
