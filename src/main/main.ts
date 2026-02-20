@@ -44,6 +44,7 @@ const APP_DATA_DIRS = {
   scenarios: pathlib.resolve('data/scenarios'),
   archives: pathlib.resolve('data/archives'),
   deviceOutbox: pathlib.resolve('data/device_outbox'),
+  logs: pathlib.resolve('data/logs'),
 };
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav']);
@@ -69,6 +70,15 @@ const DEFAULT_WEMOS_LED_PIN_MAP = Object.freeze({
   channel4: 'D5',
   channel5: 'D1',
 });
+const MCU_PROTOCOL_NAME = 'usb-serial-jsonl-v1';
+const MCU_PROTOCOL_ENCODING = 'utf-8';
+const MCU_PROTOCOL_FRAMING = 'newline-delimited-json';
+const MCU_LOG_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_runtime.jsonl');
+const MCU_STATE_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_state.json');
+const MCU_LOG_ROTATE_BYTES = 8 * 1024 * 1024;
+const CH340_DRIVER_EXECUTABLE_PATH = pathlib.resolve(
+  'tools/drivers/ch340/CH341SER.EXE',
+);
 
 type SerialPortEntry = {
   path: string;
@@ -89,6 +99,20 @@ const mcuConnectionState = {
   baudRate: DEFAULT_MCU_BAUD_RATE,
   connectedAt: null as string | null,
 };
+const mcuRuntimeMetrics = {
+  connectionAttempts: 0,
+  connectionSuccess: 0,
+  connectionFailed: 0,
+  sendAttempts: 0,
+  sendSuccess: 0,
+  sendFailed: 0,
+  txMessages: 0,
+  txBytes: 0,
+  rxMessages: 0,
+  rxBytes: 0,
+  lastError: '',
+  lastEventAt: '',
+};
 
 const ensureDirectory = (directoryPath: string) => {
   if (!fs.existsSync(directoryPath)) {
@@ -100,6 +124,130 @@ const ensureDataDirectories = () => {
   Object.values(APP_DATA_DIRS).forEach((directoryPath) => {
     ensureDirectory(directoryPath);
   });
+};
+
+const isLikelyUsbSerialPort = (portEntry: SerialPortEntry) => {
+  const portName = `${String(portEntry?.name || '')} ${String(
+    portEntry?.path || '',
+  )}`.toLowerCase();
+
+  return /(usb|wch|ch340|ch341|usb-serial|usb serial|cp210)/i.test(portName);
+};
+
+const getMcuStatusSnapshot = () => ({
+  connected: mcuConnectionState.connected,
+  portPath: mcuConnectionState.portPath,
+  connectedPorts: mcuConnectionState.connectedPorts,
+  baudRate: mcuConnectionState.baudRate,
+  connectedAt: mcuConnectionState.connectedAt,
+  transport: MCU_TRANSPORT_MODE,
+});
+
+const buildDriverDiagnostics = (ports: SerialPortEntry[] = []) => {
+  const detectedUsbPorts = ports.filter(isLikelyUsbSerialPort);
+  const driverFileExists = fs.existsSync(CH340_DRIVER_EXECUTABLE_PATH);
+
+  return {
+    ch340DriverFilePath: CH340_DRIVER_EXECUTABLE_PATH,
+    ch340DriverFileExists: driverFileExists,
+    portsDetected: ports.length,
+    usbSerialLikePorts: detectedUsbPorts.length,
+    usbSerialPortPaths: detectedUsbPorts.map((portEntry) => portEntry.path),
+    driverLikelyReady: driverFileExists || detectedUsbPorts.length > 0,
+  };
+};
+
+const rotateMcuLogIfNeeded = () => {
+  if (!fs.existsSync(MCU_LOG_FILE_PATH)) {
+    return;
+  }
+
+  const logStat = fs.statSync(MCU_LOG_FILE_PATH);
+  if (logStat.size < MCU_LOG_ROTATE_BYTES) {
+    return;
+  }
+
+  const archivePath = pathlib.join(
+    APP_DATA_DIRS.logs,
+    `mcu_runtime_${Date.now()}.jsonl`,
+  );
+  fs.renameSync(MCU_LOG_FILE_PATH, archivePath);
+};
+
+const stringifyLogEntry = (entry: Record<string, unknown>) => {
+  return JSON.stringify(entry, (key, value) => {
+    if (Buffer.isBuffer(value)) {
+      return `<Buffer bytes=${value.length}>`;
+    }
+
+    if (typeof value === 'string' && value.length > 1200) {
+      return `${value.slice(0, 1200)}... [truncated ${value.length - 1200}]`;
+    }
+
+    return value;
+  });
+};
+
+const persistMcuStateFile = (
+  lastEvent: string,
+  details: Record<string, unknown>,
+) => {
+  const statePayload = {
+    updatedAt: new Date().toISOString(),
+    lastEvent,
+    status: getMcuStatusSnapshot(),
+    protocol: {
+      name: MCU_PROTOCOL_NAME,
+      encoding: MCU_PROTOCOL_ENCODING,
+      framing: MCU_PROTOCOL_FRAMING,
+    },
+    metrics: mcuRuntimeMetrics,
+    details,
+  };
+
+  fs.writeFileSync(
+    MCU_STATE_FILE_PATH,
+    JSON.stringify(statePayload, null, 2),
+    'utf8',
+  );
+};
+
+const writeMcuLog = (
+  event: string,
+  details: Record<string, unknown> = {},
+  level: 'info' | 'warn' | 'error' = 'info',
+) => {
+  try {
+    ensureDirectory(APP_DATA_DIRS.logs);
+    rotateMcuLogIfNeeded();
+
+    const entry = {
+      timestamp: new Date().toISOString(),
+      level,
+      event,
+      protocol: {
+        name: MCU_PROTOCOL_NAME,
+        encoding: MCU_PROTOCOL_ENCODING,
+        framing: MCU_PROTOCOL_FRAMING,
+      },
+      status: getMcuStatusSnapshot(),
+      details,
+    };
+
+    fs.appendFileSync(
+      MCU_LOG_FILE_PATH,
+      `${stringifyLogEntry(entry)}\n`,
+      'utf8',
+    );
+    persistMcuStateFile(event, details);
+  } catch (error: any) {
+    log.error('Ошибка записи MCU-лога', error);
+  }
+};
+
+const markMcuError = (errorMessage: string) => {
+  mcuRuntimeMetrics.lastError = errorMessage;
+  mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
 };
 
 const resolveInputPath = (inputPath: string) => {
@@ -179,7 +327,22 @@ const probeSerialPortWindows = async (
   portPath: string,
   baudRate: number,
 ): Promise<SerialPowerShellResult> => {
+  writeMcuLog('mcu.port.probe.request', {
+    portPath,
+    baudRate,
+    transport: MCU_TRANSPORT_MODE,
+  });
+
   if (process.platform !== 'win32') {
+    writeMcuLog(
+      'mcu.port.probe.skipped',
+      {
+        portPath,
+        reason: 'unsupported-platform',
+        platform: process.platform,
+      },
+      'warn',
+    );
     return {
       success: false,
       error: 'Подключение к МК поддерживается только на Windows',
@@ -214,11 +377,41 @@ $result | ConvertTo-Json -Compress
 
   try {
     const output = await runPowerShellScript(script);
-    return parsePowerShellResult(output, 'Не удалось открыть COM-порт');
+    const probeResult = parsePowerShellResult(
+      output,
+      'Не удалось открыть COM-порт',
+    );
+    writeMcuLog(
+      'mcu.port.probe.result',
+      {
+        portPath,
+        baudRate: safeBaudRate,
+        success: probeResult.success,
+        error: probeResult.error || '',
+        usbPowerState: probeResult.success
+          ? 'likely-powered-via-usb'
+          : 'unknown-or-no-serial-link',
+      },
+      probeResult.success ? 'info' : 'warn',
+    );
+    return probeResult;
   } catch (error: any) {
+    const errorMessage = String(
+      error?.message || error || 'Не удалось открыть COM-порт',
+    );
+    markMcuError(errorMessage);
+    writeMcuLog(
+      'mcu.port.probe.error',
+      {
+        portPath,
+        baudRate: safeBaudRate,
+        error: errorMessage,
+      },
+      'error',
+    );
     return {
       success: false,
-      error: String(error?.message || error || 'Не удалось открыть COM-порт'),
+      error: errorMessage,
     };
   }
 };
@@ -232,7 +425,22 @@ const transmitPayloadToSerialWindows = async ({
   baudRate: number;
   payloadText: string;
 }): Promise<SerialPowerShellResult> => {
+  writeMcuLog('mcu.tx.request', {
+    portPath,
+    baudRate,
+    payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
+  });
+
   if (process.platform !== 'win32') {
+    writeMcuLog(
+      'mcu.tx.skipped',
+      {
+        portPath,
+        reason: 'unsupported-platform',
+        platform: process.platform,
+      },
+      'warn',
+    );
     return {
       success: false,
       error: 'Передача на МК поддерживается только на Windows',
@@ -294,10 +502,40 @@ $result | ConvertTo-Json -Compress
 
   try {
     const output = await runPowerShellScript(script);
-    return parsePowerShellResult(
+    const transmitResult = parsePowerShellResult(
       output,
       'Не удалось отправить данные в COM-порт',
     );
+    const responseText = transmitResult.response || '';
+    const responseBytes = Buffer.byteLength(responseText, 'utf8');
+    if (transmitResult.success) {
+      mcuRuntimeMetrics.txMessages += 1;
+      mcuRuntimeMetrics.txBytes += Number(
+        transmitResult.bytesWritten || Buffer.byteLength(payloadText, 'utf8'),
+      );
+      if (responseBytes > 0) {
+        mcuRuntimeMetrics.rxMessages += 1;
+        mcuRuntimeMetrics.rxBytes += responseBytes;
+      }
+      mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+    } else if (isValidPath(transmitResult.error)) {
+      markMcuError(String(transmitResult.error));
+    }
+    writeMcuLog(
+      'mcu.tx.result',
+      {
+        portPath,
+        baudRate: safeBaudRate,
+        success: transmitResult.success,
+        sentBytes: transmitResult.bytesWritten || 0,
+        rxBytes: responseBytes,
+        rxDetected: responseBytes > 0,
+        responsePreview: responseText.slice(0, 400),
+        error: transmitResult.error || '',
+      },
+      transmitResult.success ? 'info' : 'warn',
+    );
+    return transmitResult;
   } catch (error: any) {
     try {
       fs.rmSync(tempPayloadPath, { force: true });
@@ -305,11 +543,24 @@ $result | ConvertTo-Json -Compress
       // Игнорируем ошибку очистки временного файла
     }
 
+    const errorMessage = String(
+      error?.message || error || 'Не удалось отправить данные в COM-порт',
+    );
+    markMcuError(errorMessage);
+    writeMcuLog(
+      'mcu.tx.error',
+      {
+        portPath,
+        baudRate: safeBaudRate,
+        payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
+        error: errorMessage,
+      },
+      'error',
+    );
+
     return {
       success: false,
-      error: String(
-        error?.message || error || 'Не удалось отправить данные в COM-порт',
-      ),
+      error: errorMessage,
     };
   }
 };
@@ -362,23 +613,7 @@ const normalizeMcuDeviceConfig = (rawConfig: any) => {
 };
 
 const CONNECT_ALL_USB_PORTS = '__USB_ALL__';
-
-const isLikelyUsbSerialPort = (portEntry: SerialPortEntry) => {
-  const portName = `${String(portEntry?.name || '')} ${String(
-    portEntry?.path || '',
-  )}`.toLowerCase();
-
-  return /(usb|wch|ch340|ch341|usb-serial|usb serial|cp210)/i.test(portName);
-};
-
-const getMcuStatus = () => ({
-  connected: mcuConnectionState.connected,
-  portPath: mcuConnectionState.portPath,
-  connectedPorts: mcuConnectionState.connectedPorts,
-  baudRate: mcuConnectionState.baudRate,
-  connectedAt: mcuConnectionState.connectedAt,
-  transport: MCU_TRANSPORT_MODE,
-});
+const getMcuStatus = () => getMcuStatusSnapshot();
 
 const listWindowsSerialPorts = async (): Promise<SerialPortEntry[]> => {
   if (process.platform !== 'win32') {
@@ -829,14 +1064,29 @@ ipcMain.handle('create-scenario-archive', async (event, { scenarioPath }) => {
 
 ipcMain.handle('mcu:list-ports', async () => {
   const ports = await listWindowsSerialPorts();
+  const driverDiagnostics = buildDriverDiagnostics(ports);
+  writeMcuLog('mcu.ports.scan', {
+    portsCount: ports.length,
+    ports: ports.map((portEntry) => ({
+      path: portEntry.path,
+      name: portEntry.name,
+      usbSerialLike: isLikelyUsbSerialPort(portEntry),
+    })),
+    driverDiagnostics,
+  });
   return {
     success: true,
     ports,
+    driverDiagnostics,
     transport: MCU_TRANSPORT_MODE,
   };
 });
 
 ipcMain.handle('mcu:status', async () => {
+  writeMcuLog('mcu.status.read', {
+    status: getMcuStatus(),
+    metrics: mcuRuntimeMetrics,
+  });
   return {
     success: true,
     status: getMcuStatus(),
@@ -844,26 +1094,54 @@ ipcMain.handle('mcu:status', async () => {
 });
 
 ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
+  mcuRuntimeMetrics.connectionAttempts += 1;
+  mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+  writeMcuLog('mcu.connect.request', {
+    portPath,
+    baudRate,
+  });
+
   if (!isValidPath(portPath)) {
+    markMcuError('Port path is required');
+    mcuRuntimeMetrics.connectionFailed += 1;
+    writeMcuLog(
+      'mcu.connect.rejected',
+      {
+        reason: 'empty-port-path',
+      },
+      'warn',
+    );
     return { success: false, error: 'Port path is required' };
   }
 
   const normalizedPortPath = String(portPath).trim();
   const normalizedBaudRate = resolveBaudRate(baudRate);
   let targetPorts: string[] = [normalizedPortPath];
+  let scannedPorts: SerialPortEntry[] = [];
 
   if (normalizedPortPath === CONNECT_ALL_USB_PORTS) {
-    const listedPorts = await listWindowsSerialPorts();
-    const preferredPorts = listedPorts
+    scannedPorts = await listWindowsSerialPorts();
+    const preferredPorts = scannedPorts
       .filter(isLikelyUsbSerialPort)
       .map((portEntry) => portEntry.path);
-    const fallbackPorts = listedPorts.map((portEntry) => portEntry.path);
+    const fallbackPorts = scannedPorts.map((portEntry) => portEntry.path);
     targetPorts = Array.from(
       new Set(preferredPorts.length > 0 ? preferredPorts : fallbackPorts),
     );
   }
 
   if (!targetPorts.length) {
+    markMcuError('Не найдено ни одного USB serial порта');
+    mcuRuntimeMetrics.connectionFailed += 1;
+    writeMcuLog(
+      'mcu.connect.no-target-ports',
+      {
+        requested: normalizedPortPath,
+        scannedPortsCount: scannedPorts.length,
+        driverDiagnostics: buildDriverDiagnostics(scannedPorts),
+      },
+      'warn',
+    );
     return {
       success: false,
       error:
@@ -894,6 +1172,26 @@ ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
     }));
 
   if (!successfulPorts.length) {
+    markMcuError(
+      failedPorts[0]?.error || 'Не удалось открыть выбранные USB serial порты',
+    );
+    mcuRuntimeMetrics.connectionFailed += 1;
+    writeMcuLog(
+      'mcu.connect.failed',
+      {
+        requested: normalizedPortPath,
+        baudRate: normalizedBaudRate,
+        probeResults: probeResults.map((probeEntry) => ({
+          portPath: probeEntry.portPath,
+          success: probeEntry.probeResult.success,
+          error: probeEntry.probeResult.error || '',
+          powerState: probeEntry.probeResult.success
+            ? 'likely-powered-via-usb'
+            : 'unknown-or-no-serial-link',
+        })),
+      },
+      'error',
+    );
     return {
       success: false,
       error:
@@ -909,6 +1207,24 @@ ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
   mcuConnectionState.connectedPorts = successfulPorts;
   mcuConnectionState.baudRate = normalizedBaudRate;
   mcuConnectionState.connectedAt = new Date().toISOString();
+  mcuRuntimeMetrics.connectionSuccess += 1;
+  mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+  writeMcuLog('mcu.connect.success', {
+    requested: normalizedPortPath,
+    baudRate: normalizedBaudRate,
+    connectedPorts: successfulPorts,
+    failedPorts,
+    probeResults: probeResults.map((probeEntry) => ({
+      portPath: probeEntry.portPath,
+      success: probeEntry.probeResult.success,
+      error: probeEntry.probeResult.error || '',
+      powerState: probeEntry.probeResult.success
+        ? 'likely-powered-via-usb'
+        : 'unknown-or-no-serial-link',
+    })),
+    driverDiagnostics: buildDriverDiagnostics(scannedPorts),
+    physicalConnection: 'usb',
+  });
 
   return {
     success: true,
@@ -919,11 +1235,16 @@ ipcMain.handle('mcu:connect', async (event, { portPath, baudRate }) => {
 });
 
 ipcMain.handle('mcu:disconnect', async () => {
+  const previousStatus = getMcuStatus();
   mcuConnectionState.connected = false;
   mcuConnectionState.portPath = '';
   mcuConnectionState.connectedPorts = [];
   mcuConnectionState.baudRate = DEFAULT_MCU_BAUD_RATE;
   mcuConnectionState.connectedAt = null;
+  mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+  writeMcuLog('mcu.disconnect', {
+    previousStatus,
+  });
 
   return {
     success: true,
@@ -934,7 +1255,25 @@ ipcMain.handle('mcu:disconnect', async () => {
 ipcMain.handle(
   'mcu:send-scenario',
   async (event, { scenarioData, mode, deviceConfig }) => {
+    mcuRuntimeMetrics.sendAttempts += 1;
+    mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+    writeMcuLog('mcu.send.request', {
+      mode: isValidPath(mode) ? mode : 'upload',
+      rows: Array.isArray(scenarioData) ? scenarioData.length : -1,
+      connectedPorts: mcuConnectionState.connectedPorts,
+      baudRate: mcuConnectionState.baudRate,
+    });
+
     if (!mcuConnectionState.connected) {
+      markMcuError('МК не подключен');
+      mcuRuntimeMetrics.sendFailed += 1;
+      writeMcuLog(
+        'mcu.send.rejected',
+        {
+          reason: 'mcu-not-connected',
+        },
+        'warn',
+      );
       return {
         success: false,
         error: 'МК не подключен',
@@ -942,6 +1281,15 @@ ipcMain.handle(
     }
 
     if (!Array.isArray(scenarioData)) {
+      markMcuError('Scenario data must be an array');
+      mcuRuntimeMetrics.sendFailed += 1;
+      writeMcuLog(
+        'mcu.send.rejected',
+        {
+          reason: 'invalid-scenario-payload',
+        },
+        'warn',
+      );
       return {
         success: false,
         error: 'Scenario data must be an array',
@@ -978,6 +1326,15 @@ ipcMain.handle(
         ),
       );
       if (!targetPorts.length) {
+        markMcuError('Нет активных USB serial портов');
+        mcuRuntimeMetrics.sendFailed += 1;
+        writeMcuLog(
+          'mcu.send.no-target-ports',
+          {
+            mode: payload.mode,
+          },
+          'warn',
+        );
         return {
           success: false,
           error:
@@ -1022,6 +1379,24 @@ ipcMain.handle(
               entry.serialResult.error || 'Не удалось отправить данные в порт',
           }));
       if (!sentPorts.length) {
+        markMcuError(
+          failedPorts[0]?.error ||
+            'Не удалось отправить данные ни на одну плату',
+        );
+        mcuRuntimeMetrics.sendFailed += 1;
+        writeMcuLog(
+          'mcu.send.failed',
+          {
+            mode: payload.mode,
+            targetPorts,
+            failedPorts,
+            payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
+            dataTransmitted: false,
+            dataReceivedFromMcu: false,
+            powerState: 'unknown-or-no-serial-link',
+          },
+          'error',
+        );
         return {
           success: false,
           error:
@@ -1053,13 +1428,39 @@ ipcMain.handle(
         'utf8',
       );
 
+      const totalSentBytes = sentPorts.reduce(
+        (bytesSum, sentPort) => bytesSum + sentPort.bytesWritten,
+        0,
+      );
+      const responsesReceived = sentPorts.filter((sentPort) =>
+        isValidPath(sentPort.response),
+      );
+      mcuRuntimeMetrics.sendSuccess += 1;
+      mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+      writeMcuLog('mcu.send.success', {
+        mode: payload.mode,
+        payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
+        sentPorts: sentPorts.map((sentPort) => ({
+          portPath: sentPort.portPath,
+          bytesWritten: sentPort.bytesWritten,
+          responsePreview: sentPort.response.slice(0, 240),
+          responsePresent: isValidPath(sentPort.response),
+          powerState: 'likely-powered-via-usb',
+        })),
+        failedPorts,
+        dataTransmitted: true,
+        dataReceivedFromMcu: responsesReceived.length > 0,
+        responsePorts: responsesReceived.map((entry) => entry.portPath),
+        totalSentBytes,
+        protocol: MCU_PROTOCOL_NAME,
+        auditFilePath,
+        connectionType: 'usb-serial',
+      });
+
       return {
         success: true,
         portPath: sentPorts[0].portPath,
-        sentBytes: sentPorts.reduce(
-          (bytesSum, sentPort) => bytesSum + sentPort.bytesWritten,
-          0,
-        ),
+        sentBytes: totalSentBytes,
         deviceResponse: sentPorts
           .map((sentPort) => sentPort.response)
           .filter((responseText) => isValidPath(responseText))
@@ -1073,9 +1474,19 @@ ipcMain.handle(
         status: getMcuStatus(),
       };
     } catch (error: any) {
+      const errorMessage = error?.message || 'Не удалось передать данные на МК';
+      markMcuError(String(errorMessage));
+      mcuRuntimeMetrics.sendFailed += 1;
+      writeMcuLog(
+        'mcu.send.error',
+        {
+          error: String(errorMessage),
+        },
+        'error',
+      );
       return {
         success: false,
-        error: error?.message || 'Не удалось передать данные на МК',
+        error: errorMessage,
       };
     }
   },
@@ -1190,6 +1601,24 @@ const createWindow = async () => {
   startAutoUpdater();
 };
 
+const logInitialMcuDiagnostics = async () => {
+  const ports = await listWindowsSerialPorts();
+  const driverDiagnostics = buildDriverDiagnostics(ports);
+  writeMcuLog('mcu.runtime.start', {
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    nodeVersion: process.version,
+    transport: MCU_TRANSPORT_MODE,
+    protocol: {
+      name: MCU_PROTOCOL_NAME,
+      encoding: MCU_PROTOCOL_ENCODING,
+      framing: MCU_PROTOCOL_FRAMING,
+    },
+    driverDiagnostics,
+    status: getMcuStatus(),
+  });
+};
+
 /**
  * Регистрируем обработчики событий приложения
  */
@@ -1197,15 +1626,26 @@ const createWindow = async () => {
 app.on('window-all-closed', () => {
   // Следуем соглашению macOS: не завершаем приложение сразу после
   // закрытия всех окон
+  writeMcuLog('mcu.runtime.window-all-closed', {
+    platform: process.platform,
+  });
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
 
+app.on('before-quit', () => {
+  writeMcuLog('mcu.runtime.before-quit', {
+    status: getMcuStatus(),
+    metrics: mcuRuntimeMetrics,
+  });
+});
+
 app
   .whenReady()
-  .then(() => {
+  .then(async () => {
     ensureDataDirectories();
+    await logInitialMcuDiagnostics();
     createWindow();
     app.on('activate', () => {
       // На macOS принято пересоздавать окно, если пользователь нажал

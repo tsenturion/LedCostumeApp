@@ -17,6 +17,7 @@
 - подключение сразу ко всем найденным USB-платам (CH340) по кнопке `Подключить все USB-платы`;
 - отправка payload по USB Serial (CH340/Wemos D1 mini);
 - сохранение копии отправленного payload в `data/device_outbox` для аудита.
+- детальное логирование работы МК в файлы (`data/logs`).
 
 Транспорт: `serial-powershell`.
 
@@ -196,6 +197,13 @@ npm run package
 - `data/scenarios` — сценарии;
 - `data/archives` — ZIP-архивы;
 - `data/device_outbox` — журнал отправленных пакетов на МК.
+- `data/logs` — runtime-логи МК и драйвера.
+
+Файлы логов:
+
+- `data/logs/mcu_runtime.jsonl` — события по МК (скан портов, connect/disconnect, TX/RX, ошибки, протокол).
+- `data/logs/mcu_state.json` — текущее состояние подключения, метрики отправки/приема, последняя ошибка.
+- `data/logs/mcu_driver_runtime.jsonl` — лог установки/загрузки драйвера CH340 (`postinstall`, `npm run setup:ch340`).
 
 ### Костюм (актуальный формат)
 
@@ -298,6 +306,10 @@ npm run package
 - Проверьте, что выбран правильный USB Serial порт и нажато `Подключить выбранный порт` (или `Подключить все USB-платы`).
 - Проверьте, что CH340 установлен и плата видна в списке портов.
 - Проверьте журнал отправок в `data/device_outbox`.
+- Проверьте MCU-логи:
+  - `data/logs/mcu_runtime.jsonl`
+  - `data/logs/mcu_state.json`
+  - `data/logs/mcu_driver_runtime.jsonl`
 
 ### Ошибка ENOENT
 
