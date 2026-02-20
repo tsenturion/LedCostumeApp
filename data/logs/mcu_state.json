@@ -1,0 +1,52 @@
+{
+  "updatedAt": "2026-02-20T19:25:15.155Z",
+  "lastEvent": "mcu.ports.scan",
+  "status": {
+    "connected": false,
+    "transport": "serial-powershell",
+    "portPath": "",
+    "connectedPorts": [],
+    "connectedTargets": [],
+    "baudRate": 115200,
+    "wifi": {
+      "targets": [],
+      "protocol": "http",
+      "port": 80,
+      "connectPath": "/status",
+      "sendPath": "/scenario",
+      "timeoutMs": 2500
+    },
+    "connectedAt": null
+  },
+  "protocol": {
+    "name": "usb-serial-jsonl-v1",
+    "encoding": "utf-8",
+    "framing": "newline-delimited-json"
+  },
+  "metrics": {
+    "connectionAttempts": 0,
+    "connectionSuccess": 0,
+    "connectionFailed": 0,
+    "sendAttempts": 0,
+    "sendSuccess": 0,
+    "sendFailed": 0,
+    "txMessages": 0,
+    "txBytes": 0,
+    "rxMessages": 0,
+    "rxBytes": 0,
+    "lastError": "",
+    "lastEventAt": ""
+  },
+  "details": {
+    "portsCount": 0,
+    "ports": [],
+    "driverDiagnostics": {
+      "ch340DriverFilePath": "C:\\Users\\user\\repos\\ElectronApp-LedCostumeApp-V2-main\\tools\\drivers\\ch340\\CH341SER.EXE",
+      "ch340DriverFileExists": true,
+      "portsDetected": 0,
+      "usbSerialLikePorts": 0,
+      "usbSerialPortPaths": [],
+      "driverLikelyReady": true
+    }
+  }
+}

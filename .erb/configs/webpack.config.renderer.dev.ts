@@ -5,7 +5,7 @@ import webpack from 'webpack';
 import HtmlWebpackPlugin from 'html-webpack-plugin';
 import chalk from 'chalk';
 import { merge } from 'webpack-merge';
-import { execSync, spawn } from 'child_process';
+import { execFileSync, execSync, spawn } from 'child_process';
 import ReactRefreshWebpackPlugin from '@pmmmwh/react-refresh-webpack-plugin';
 import baseConfig from './webpack.config.base';
 import webpackPaths from './webpack.paths';
@@ -31,12 +31,29 @@ if (
   !skipDLLs &&
   !(fs.existsSync(webpackPaths.dllPath) && fs.existsSync(manifest))
 ) {
+  const runNpmScript = (scriptName: string) => {
+    if (npmCliPath) {
+      execFileSync(process.execPath, [npmCliPath, 'run', scriptName], {
+        stdio: 'inherit',
+      });
+      return;
+    }
+
+    execSync(`npm run ${scriptName}`, { stdio: 'inherit' });
+  };
+
   console.log(
     chalk.black.bgYellow.bold(
-      'The DLL files are missing. Sit back while we build them for you with "npm run build-dll"',
+      'DLL-файлы отсутствуют. Выполняется автоматическая сборка: "npm run build:dll"',
     ),
   );
-  execSync('npm run postinstall');
+  runNpmScript('build:dll');
+
+  if (!fs.existsSync(manifest)) {
+    throw new Error(
+      'Не удалось собрать DLL. Выполните "npm run build:dll" и проверьте вывод команды.',
+    );
+  }
 }
 
 const configuration: webpack.Configuration = {
