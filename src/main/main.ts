@@ -2212,9 +2212,7 @@ ipcMain.handle(
       ? normalizeMcuTransportMode(mcuConnectionState.transport)
       : requestedTransport;
     const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
-    const requireSerialAck = Boolean(
-      deviceConfig?.requireSerialAck ?? normalizedMode !== 'play',
-    );
+    const requireSerialAck = Boolean(deviceConfig?.requireSerialAck ?? false);
 
     mcuRuntimeMetrics.sendAttempts += 1;
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
