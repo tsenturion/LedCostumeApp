@@ -41,6 +41,7 @@ function useMcuConnection() {
   const [isLoadingPorts, setIsLoadingPorts] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [isTestingLink, setIsTestingLink] = useState(false);
 
   const isConnected = useMemo(
     () => Boolean(status.connected),
@@ -183,6 +184,41 @@ function useMcuConnection() {
     [],
   );
 
+  const testLink = useCallback(
+    async ({ portPath, baudRate, transport, wifi } = {}) => {
+      if (typeof window.electron.mcuTestLink !== 'function') {
+        return { success: false, error: 'MCU API unavailable' };
+      }
+
+      const selectedTransport = hasPath(transport)
+        ? String(transport)
+        : String(status.transport || 'serial-powershell');
+      const isWifiTransport = selectedTransport === 'wifi-http';
+      const targetPort = isWifiTransport
+        ? ''
+        : (hasPath(portPath) && String(portPath)) ||
+          (hasPath(selectedPort) && selectedPort) ||
+          (hasPath(status.portPath) && status.portPath) ||
+          '';
+      if (!isWifiTransport && !hasPath(targetPort)) {
+        return { success: false, error: 'Порт не выбран' };
+      }
+
+      setIsTestingLink(true);
+      try {
+        return await window.electron.mcuTestLink({
+          portPath: targetPort,
+          baudRate,
+          transport: selectedTransport,
+          wifi,
+        });
+      } finally {
+        setIsTestingLink(false);
+      }
+    },
+    [selectedPort, status.portPath, status.transport],
+  );
+
   useEffect(() => {
     refreshStatus();
     refreshPorts();
@@ -197,11 +233,13 @@ function useMcuConnection() {
     isLoadingPorts,
     isConnecting,
     isSending,
+    isTestingLink,
     refreshStatus,
     refreshPorts,
     connect,
     disconnect,
     sendScenario,
+    testLink,
   };
 }
 

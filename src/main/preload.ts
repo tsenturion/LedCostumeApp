@@ -40,6 +40,12 @@ const electronHandler = {
     return ipcRenderer.invoke('mcu:connect', payloadOrPortPath || {});
   },
   mcuDisconnect: () => ipcRenderer.invoke('mcu:disconnect'),
+  mcuTestLink: (payload?: {
+    portPath?: string;
+    baudRate?: number;
+    transport?: string;
+    wifi?: any;
+  }) => ipcRenderer.invoke('mcu:test-link', payload || {}),
   mcuSendScenario: (scenarioData: any[], mode?: string, deviceConfig?: any) =>
     ipcRenderer.invoke('mcu:send-scenario', {
       scenarioData,

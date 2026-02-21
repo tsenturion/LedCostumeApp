@@ -215,6 +215,70 @@ function McuConnectionPanel({
     });
   }, [mcu, toast]);
 
+  const handleTestLink = useCallback(async () => {
+    if (!mcu?.testLink) {
+      toast({
+        title: 'MCU API недоступен',
+        status: 'error',
+        duration: 2000,
+      });
+      return;
+    }
+
+    if (isWifiTransport && !hasPath(wifiSettings?.targets)) {
+      toast({
+        title: 'Не заданы Wi-Fi узлы',
+        description: 'Укажите IP/host плат через запятую или новую строку',
+        status: 'warning',
+        duration: 2200,
+      });
+      return;
+    }
+
+    if (!isWifiTransport && !hasPath(selectedOrConnectedPort)) {
+      toast({
+        title: 'Порт не выбран',
+        description: 'Выберите COM-порт перед проверкой',
+        status: 'warning',
+        duration: 2000,
+      });
+      return;
+    }
+
+    const result = await mcu.testLink({
+      portPath: selectedOrConnectedPort,
+      baudRate,
+      transport: transportMode,
+      wifi: wifiSettings,
+    });
+    if (!result?.success) {
+      toast({
+        title: 'Связь не подтверждена',
+        description: String(result?.error || 'Неизвестная ошибка'),
+        status: 'error',
+        duration: 2600,
+      });
+      return;
+    }
+
+    toast({
+      title: 'Связь с МК подтверждена',
+      description: isWifiTransport
+        ? String(result?.target || result?.transport || 'Wi-Fi')
+        : `${selectedOrConnectedPort} (${result?.transport || 'serial'})`,
+      status: 'success',
+      duration: 1600,
+    });
+  }, [
+    baudRate,
+    isWifiTransport,
+    mcu,
+    selectedOrConnectedPort,
+    toast,
+    transportMode,
+    wifiSettings,
+  ]);
+
   const content = (
     <Stack spacing={compact ? 2 : 3}>
       {title ? (
@@ -408,6 +472,13 @@ function McuConnectionPanel({
       ) : null}
 
       <HStack spacing={2} flexWrap="wrap">
+        <Button
+          variant="outline"
+          isLoading={Boolean(mcu.isTestingLink)}
+          onClick={handleTestLink}
+        >
+          Проверить подключение
+        </Button>
         {mcu.isConnected ? (
           <Button
             colorScheme="orange"

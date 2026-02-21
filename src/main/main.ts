@@ -1758,6 +1758,115 @@ ipcMain.handle('mcu:status', async () => {
   };
 });
 
+ipcMain.handle('mcu:test-link', async (event, payload) => {
+  const normalizedPayload =
+    payload && typeof payload === 'object' ? payload : {};
+  const transport = normalizeMcuTransportMode(
+    normalizedPayload.transport || mcuConnectionState.transport,
+  );
+  const baudRate = resolveBaudRate(
+    normalizedPayload.baudRate || mcuConnectionState.baudRate,
+  );
+  let portPath = '';
+  if (isValidPath(normalizedPayload.portPath)) {
+    portPath = String(normalizedPayload.portPath).trim();
+  } else if (isValidPath(mcuConnectionState.portPath)) {
+    portPath = String(mcuConnectionState.portPath).trim();
+  }
+  const wifiConfig = normalizeWifiConfig(
+    normalizedPayload.wifi || mcuConnectionState.wifi,
+  );
+
+  writeMcuLog('mcu.test-link.request', {
+    transport,
+    portPath,
+    baudRate,
+    wifiConfig,
+  });
+
+  if (transport === MCU_TRANSPORT_WIFI) {
+    const wifiTargets = buildWifiTargets(wifiConfig);
+    if (!wifiTargets.length) {
+      const error = 'Не заданы Wi-Fi узлы для проверки связи';
+      writeMcuLog(
+        'mcu.test-link.failed',
+        {
+          transport,
+          error,
+        },
+        'warn',
+      );
+      return {
+        success: false,
+        error,
+      };
+    }
+
+    const firstTarget = wifiTargets[0];
+    const probeResult = await probeWifiTarget(firstTarget);
+    writeMcuLog(
+      'mcu.test-link.result',
+      {
+        transport,
+        target: firstTarget.id,
+        success: probeResult.success,
+        statusCode: probeResult.statusCode || 0,
+        responsePreview: String(probeResult.response || '').slice(0, 220),
+        error: probeResult.error || '',
+      },
+      probeResult.success ? 'info' : 'warn',
+    );
+
+    return {
+      success: probeResult.success,
+      transport,
+      target: firstTarget.id,
+      statusCode: probeResult.statusCode || 0,
+      response: probeResult.response || '',
+      error: probeResult.error || '',
+    };
+  }
+
+  if (!isValidPath(portPath)) {
+    const error = 'Порт не выбран';
+    writeMcuLog(
+      'mcu.test-link.failed',
+      {
+        transport,
+        error,
+      },
+      'warn',
+    );
+    return {
+      success: false,
+      error,
+    };
+  }
+
+  const probeResult = await probeSerialPortWindows(portPath, baudRate);
+  writeMcuLog(
+    'mcu.test-link.result',
+    {
+      transport,
+      portPath,
+      baudRate,
+      success: probeResult.success,
+      error: probeResult.error || '',
+      rawError: probeResult.rawError || '',
+    },
+    probeResult.success ? 'info' : 'warn',
+  );
+
+  return {
+    success: probeResult.success,
+    transport,
+    portPath,
+    baudRate,
+    error: probeResult.error || '',
+    rawError: probeResult.rawError || '',
+  };
+});
+
 ipcMain.handle('mcu:connect', async (event, payload) => {
   const normalizedPayload =
     payload && typeof payload === 'object' ? payload : {};
