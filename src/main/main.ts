@@ -620,6 +620,17 @@ const normalizeMcuResponseText = (rawResponse: unknown) => {
   return String(rawResponse || '').trim();
 };
 
+const hasNegativeProtocolResponse = (rawResponse: unknown) => {
+  const responseText = normalizeMcuResponseText(rawResponse);
+  if (!responseText) {
+    return false;
+  }
+
+  return /(error|fail|invalid|exception|panic|stack|trace|unsupported|unknown)/i.test(
+    responseText.toLowerCase(),
+  );
+};
+
 const hasProtocolAck = (rawResponse: unknown) => {
   const responseText = normalizeMcuResponseText(rawResponse);
   if (!responseText) {
@@ -628,8 +639,10 @@ const hasProtocolAck = (rawResponse: unknown) => {
 
   const lowered = responseText.toLowerCase();
   if (
-    /(ack|ok|pong|ready|accepted|received|applied|done)/i.test(lowered) &&
-    !/(error|fail|invalid|exception)/i.test(lowered)
+    /(ack|ok|pong|ready|accepted|received|applied|done|started|playing|run|running|queued|saved|stored|written)/i.test(
+      lowered,
+    ) &&
+    !hasNegativeProtocolResponse(lowered)
   ) {
     return true;
   }
@@ -637,6 +650,9 @@ const hasProtocolAck = (rawResponse: unknown) => {
   try {
     const parsed = JSON.parse(responseText);
     if (parsed?.ack === true) {
+      return true;
+    }
+    if (parsed?.success === true) {
       return true;
     }
     if (
@@ -655,6 +671,41 @@ const hasProtocolAck = (rawResponse: unknown) => {
     }
   } catch (_error) {
     // Неструктурированный текст тоже допустим, если содержит ACK-маркер
+  }
+
+  return false;
+};
+
+const hasPositiveMcuResponse = (
+  rawResponse: unknown,
+  mode: string,
+): boolean => {
+  if (hasProtocolAck(rawResponse)) {
+    return true;
+  }
+
+  const responseText = normalizeMcuResponseText(rawResponse);
+  if (!responseText) {
+    return false;
+  }
+
+  if (hasNegativeProtocolResponse(responseText)) {
+    return false;
+  }
+
+  const lowered = responseText.toLowerCase();
+  if (
+    String(mode || '').toLowerCase() === 'play' &&
+    /(play|start|run|running|started|queue|queued|stream)/i.test(lowered)
+  ) {
+    return true;
+  }
+
+  if (
+    String(mode || '').toLowerCase() !== 'play' &&
+    /(upload|stored|saved|written|received|applied)/i.test(lowered)
+  ) {
+    return true;
   }
 
   return false;
@@ -2161,7 +2212,9 @@ ipcMain.handle(
       ? normalizeMcuTransportMode(mcuConnectionState.transport)
       : requestedTransport;
     const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
-    const requireSerialAck = Boolean(deviceConfig?.requireSerialAck ?? true);
+    const requireSerialAck = Boolean(
+      deviceConfig?.requireSerialAck ?? normalizedMode !== 'play',
+    );
 
     mcuRuntimeMetrics.sendAttempts += 1;
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
@@ -2381,10 +2434,15 @@ ipcMain.handle(
       }
 
       const ackReceivedPorts = sentPorts
-        .filter((sentPort) => hasProtocolAck(sentPort.response))
+        .filter((sentPort) =>
+          hasPositiveMcuResponse(sentPort.response, normalizedMode),
+        )
         .map((sentPort) => sentPort.portPath);
       const ackMissingPorts = sentPorts
-        .filter((sentPort) => !hasProtocolAck(sentPort.response))
+        .filter(
+          (sentPort) =>
+            !hasPositiveMcuResponse(sentPort.response, normalizedMode),
+        )
         .map((sentPort) => sentPort.portPath);
       if (
         activeTransport === MCU_TRANSPORT_SERIAL &&
@@ -2415,6 +2473,15 @@ ipcMain.handle(
           'error',
         );
 
+        const deviceResponse = sentPorts
+          .map((sentPort) =>
+            normalizeMcuResponseText(sentPort.response)
+              ? `${sentPort.portPath}: ${normalizeMcuResponseText(sentPort.response).slice(0, 220)}`
+              : '',
+          )
+          .filter((line) => isValidPath(line))
+          .join('\n');
+
         return {
           success: false,
           error: ackErrorMessage,
@@ -2423,6 +2490,7 @@ ipcMain.handle(
           sentPorts: sentPorts.map((sentPort) => sentPort.portPath),
           ackReceivedPorts,
           ackMissingPorts,
+          deviceResponse,
           failedPorts,
         };
       }
@@ -2467,7 +2535,10 @@ ipcMain.handle(
           bytesWritten: sentPort.bytesWritten,
           responsePreview: sentPort.response.slice(0, 240),
           responsePresent: isValidPath(sentPort.response),
-          ackDetected: hasProtocolAck(sentPort.response),
+          ackDetected: hasPositiveMcuResponse(
+            sentPort.response,
+            normalizedMode,
+          ),
           powerState:
             activeTransport === MCU_TRANSPORT_WIFI
               ? 'network-link-active'

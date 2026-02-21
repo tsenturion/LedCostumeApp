@@ -415,9 +415,12 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
       });
 
       if (!result?.success) {
+        const errorDescription = hasPath(result?.deviceResponse)
+          ? `${String(result?.error || 'Неизвестная ошибка')}\n${String(result.deviceResponse)}`
+          : String(result?.error || 'Неизвестная ошибка');
         toast({
           title: 'Ошибка передачи на МК',
-          description: String(result?.error || 'Неизвестная ошибка'),
+          description: errorDescription,
           status: 'error',
           duration: 2500,
         });
