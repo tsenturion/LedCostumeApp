@@ -125,6 +125,7 @@ type McuWifiTarget = {
 type McuTransferResult = {
   success: boolean;
   error?: string;
+  rawError?: string;
   bytesWritten?: number;
   response?: string;
   statusCode?: number;
@@ -484,20 +485,85 @@ const resolveBaudRate = (rawBaudRate: unknown) => {
   return DEFAULT_MCU_BAUD_RATE;
 };
 
+const normalizePowerShellOutputEncoding = (script: string) => {
+  return [
+    '$OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    script,
+  ].join('; ');
+};
+
+const stringifyErrorLike = (rawError: unknown) => {
+  return String(rawError || '').trim();
+};
+
+const humanizeSerialErrorMessage = (
+  rawError: unknown,
+  fallbackError: string,
+) => {
+  const normalizedError = stringifyErrorLike(rawError);
+  if (!normalizedError) {
+    return fallbackError;
+  }
+
+  const lowered = normalizedError.toLowerCase();
+  if (
+    /access is denied|access to the port|denied|отказано в доступе|занят другим процессом/i.test(
+      lowered,
+    )
+  ) {
+    return 'Нет доступа к COM-порту. Закройте Arduino Serial Monitor/Plotter и другие программы, которые могут держать порт.';
+  }
+
+  if (
+    /cannot find|file specified|не удается найти|not found|port does not exist/i.test(
+      lowered,
+    )
+  ) {
+    return 'COM-порт не найден. Переподключите устройство и обновите список портов.';
+  }
+
+  if (
+    /device is not functioning|device not functioning|i\/o|ошибка ввода\/вывода|не работает/i.test(
+      lowered,
+    ) ||
+    (/open/i.test(lowered) && /0/.test(lowered))
+  ) {
+    return 'Не удалось открыть COM-порт: устройство не отвечает. Проверьте USB-кабель, питание, USB-хаб и попробуйте другой порт.';
+  }
+
+  if (/timeout|timed out|тайм-аут/i.test(lowered)) {
+    return 'Тайм-аут при работе с COM-портом.';
+  }
+
+  if (/�/.test(normalizedError)) {
+    return `${fallbackError}. Детали ошибки не удалось декодировать корректно.`;
+  }
+
+  return normalizedError;
+};
+
 const runPowerShellScript = async (script: string) => {
   if (process.platform !== 'win32') {
     return '';
   }
 
+  const wrappedScript = normalizePowerShellOutputEncoding(script);
+
   const stdout = await new Promise<string>((resolve, reject) => {
     execFile(
       'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { maxBuffer: 10 * 1024 * 1024 },
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', wrappedScript],
+      {
+        maxBuffer: 10 * 1024 * 1024,
+        encoding: 'utf8',
+        windowsHide: true,
+      },
       (error, stdoutData, stderrData) => {
-        const stdoutText = String(stdoutData || '').trim();
+        const stdoutText = stringifyErrorLike(stdoutData);
         if (error && !stdoutText) {
-          reject(new Error(String(stderrData || error.message || error)));
+          const stderrText = stringifyErrorLike(stderrData);
+          reject(new Error(stderrText || error.message || String(error)));
           return;
         }
 
@@ -522,9 +588,14 @@ const parsePowerShellResult = (
 
   try {
     const parsed = JSON.parse(rawOutput);
+    const rawError = isValidPath(parsed?.error) ? String(parsed.error) : '';
+    const normalizedError = rawError
+      ? humanizeSerialErrorMessage(rawError, fallbackError)
+      : undefined;
     return {
       success: Boolean(parsed?.success),
-      error: isValidPath(parsed?.error) ? String(parsed.error) : undefined,
+      error: normalizedError,
+      rawError: rawError || undefined,
       bytesWritten: Number.isFinite(Number(parsed?.bytesWritten))
         ? Number(parsed.bytesWritten)
         : undefined,
@@ -533,9 +604,14 @@ const parsePowerShellResult = (
         : undefined,
     };
   } catch (error) {
+    const parseError = stringifyErrorLike(error);
     return {
       success: false,
-      error: `${fallbackError}: ${String(error)}`,
+      error: humanizeSerialErrorMessage(
+        `${fallbackError}: ${parseError}`,
+        fallbackError,
+      ),
+      rawError: parseError || undefined,
     };
   }
 };
@@ -621,7 +697,7 @@ try {
   $serial.Handshake = [System.IO.Ports.Handshake]::None
   $serial.ReadTimeout = 250
   $serial.WriteTimeout = 1000
-  $serial.DtrEnable = $true
+  $serial.DtrEnable = $false
   $serial.RtsEnable = $false
   $serial.Open()
   Start-Sleep -Milliseconds 140
@@ -649,6 +725,7 @@ $result | ConvertTo-Json -Compress
         baudRate: safeBaudRate,
         success: probeResult.success,
         error: probeResult.error || '',
+        rawError: probeResult.rawError || '',
         usbPowerState: probeResult.success
           ? 'likely-powered-via-usb'
           : 'unknown-or-no-serial-link',
@@ -657,8 +734,11 @@ $result | ConvertTo-Json -Compress
     );
     return probeResult;
   } catch (error: any) {
-    const errorMessage = String(
-      error?.message || error || 'Не удалось открыть COM-порт',
+    const fallbackError = 'Не удалось открыть COM-порт';
+    const rawErrorMessage = String(error?.message || error || fallbackError);
+    const errorMessage = humanizeSerialErrorMessage(
+      rawErrorMessage,
+      fallbackError,
     );
     markMcuError(errorMessage);
     writeMcuLog(
@@ -667,12 +747,14 @@ $result | ConvertTo-Json -Compress
         portPath,
         baudRate: safeBaudRate,
         error: errorMessage,
+        rawError: rawErrorMessage,
       },
       'error',
     );
     return {
       success: false,
       error: errorMessage,
+      rawError: rawErrorMessage,
     };
   }
 };
@@ -804,6 +886,7 @@ $result | ConvertTo-Json -Compress
         ackDetected,
         responsePreview: responseText.slice(0, 400),
         error: transmitResult.error || '',
+        rawError: transmitResult.rawError || '',
       },
       transmitResult.success ? 'info' : 'warn',
     );
@@ -815,8 +898,12 @@ $result | ConvertTo-Json -Compress
       // Игнорируем ошибку очистки временного файла
     }
 
-    const errorMessage = String(
+    const rawErrorMessage = String(
       error?.message || error || 'Не удалось отправить данные в COM-порт',
+    );
+    const errorMessage = humanizeSerialErrorMessage(
+      rawErrorMessage,
+      'Не удалось отправить данные в COM-порт',
     );
     markMcuError(errorMessage);
     writeMcuLog(
@@ -826,6 +913,7 @@ $result | ConvertTo-Json -Compress
         baudRate: safeBaudRate,
         payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
         error: errorMessage,
+        rawError: rawErrorMessage,
       },
       'error',
     );
@@ -833,6 +921,7 @@ $result | ConvertTo-Json -Compress
     return {
       success: false,
       error: errorMessage,
+      rawError: rawErrorMessage,
     };
   }
 };
