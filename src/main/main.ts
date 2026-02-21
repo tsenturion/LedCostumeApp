@@ -540,6 +540,50 @@ const parsePowerShellResult = (
   }
 };
 
+const normalizeMcuResponseText = (rawResponse: unknown) => {
+  return String(rawResponse || '').trim();
+};
+
+const hasProtocolAck = (rawResponse: unknown) => {
+  const responseText = normalizeMcuResponseText(rawResponse);
+  if (!responseText) {
+    return false;
+  }
+
+  const lowered = responseText.toLowerCase();
+  if (
+    /(ack|ok|pong|ready|accepted|received|applied|done)/i.test(lowered) &&
+    !/(error|fail|invalid|exception)/i.test(lowered)
+  ) {
+    return true;
+  }
+
+  try {
+    const parsed = JSON.parse(responseText);
+    if (parsed?.ack === true) {
+      return true;
+    }
+    if (
+      String(parsed?.status || '')
+        .trim()
+        .toLowerCase() === 'ok'
+    ) {
+      return true;
+    }
+    if (
+      String(parsed?.type || '')
+        .trim()
+        .toLowerCase() === 'pong'
+    ) {
+      return true;
+    }
+  } catch (_error) {
+    // Неструктурированный текст тоже допустим, если содержит ACK-маркер
+  }
+
+  return false;
+};
+
 const probeSerialPortWindows = async (
   portPath: string,
   baudRate: number,
@@ -680,23 +724,32 @@ $result = @{ success = $false; error = '' }
 try {
   $serial = New-Object System.IO.Ports.SerialPort '${escapedPortPath}', ${safeBaudRate}, ([System.IO.Ports.Parity]::None), 8, ([System.IO.Ports.StopBits]::One)
   $serial.Handshake = [System.IO.Ports.Handshake]::None
-  $serial.ReadTimeout = 250
+  $serial.ReadTimeout = 1000
   $serial.WriteTimeout = 5000
-  $serial.DtrEnable = $true
+  $serial.DtrEnable = $false
   $serial.RtsEnable = $false
   $serial.NewLine = "\`n"
   $serial.Open()
-  Start-Sleep -Milliseconds 180
+  Start-Sleep -Milliseconds 900
 
   $payload = [System.IO.File]::ReadAllText('${escapedPayloadPath}', [System.Text.Encoding]::UTF8)
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload + "\`n")
   $serial.BaseStream.Write($bytes, 0, $bytes.Length)
   $serial.BaseStream.Flush()
-  Start-Sleep -Milliseconds 120
+  Start-Sleep -Milliseconds 80
 
   $response = ''
-  if ($serial.BytesToRead -gt 0) {
-    $response = $serial.ReadExisting()
+  $deadline = [DateTime]::UtcNow.AddMilliseconds(1400)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    if ($serial.BytesToRead -gt 0) {
+      $response += $serial.ReadExisting()
+      Start-Sleep -Milliseconds 70
+      if ($serial.BytesToRead -le 0) {
+        break
+      }
+    } else {
+      Start-Sleep -Milliseconds 70
+    }
   }
 
   $result = @{
@@ -724,6 +777,7 @@ $result | ConvertTo-Json -Compress
       'Не удалось отправить данные в COM-порт',
     );
     const responseText = transmitResult.response || '';
+    const ackDetected = hasProtocolAck(responseText);
     const responseBytes = Buffer.byteLength(responseText, 'utf8');
     if (transmitResult.success) {
       mcuRuntimeMetrics.txMessages += 1;
@@ -747,6 +801,7 @@ $result | ConvertTo-Json -Compress
         sentBytes: transmitResult.bytesWritten || 0,
         rxBytes: responseBytes,
         rxDetected: responseBytes > 0,
+        ackDetected,
         responsePreview: responseText.slice(0, 400),
         error: transmitResult.error || '',
       },
@@ -1908,6 +1963,7 @@ ipcMain.handle(
       ? normalizeMcuTransportMode(mcuConnectionState.transport)
       : requestedTransport;
     const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
+    const requireSerialAck = Boolean(deviceConfig?.requireSerialAck ?? true);
 
     mcuRuntimeMetrics.sendAttempts += 1;
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
@@ -1919,6 +1975,7 @@ ipcMain.handle(
       connectedTargets: mcuConnectionState.connectedTargets,
       baudRate: mcuConnectionState.baudRate,
       wifiConfig: normalizedWifiConfig,
+      requireSerialAck,
     });
 
     if (!mcuConnectionState.connected) {
@@ -1969,6 +2026,7 @@ ipcMain.handle(
           ...normalizedDeviceConfig,
           transport: activeTransport,
           wifi: normalizedWifiConfig,
+          requireSerialAck,
         },
         protocol,
         scenario: scenarioData,
@@ -2124,6 +2182,53 @@ ipcMain.handle(
         };
       }
 
+      const ackReceivedPorts = sentPorts
+        .filter((sentPort) => hasProtocolAck(sentPort.response))
+        .map((sentPort) => sentPort.portPath);
+      const ackMissingPorts = sentPorts
+        .filter((sentPort) => !hasProtocolAck(sentPort.response))
+        .map((sentPort) => sentPort.portPath);
+      if (
+        activeTransport === MCU_TRANSPORT_SERIAL &&
+        requireSerialAck &&
+        ackMissingPorts.length > 0
+      ) {
+        const ackErrorMessage =
+          ackReceivedPorts.length > 0
+            ? `Нет ACK от части плат: ${ackMissingPorts.join(', ')}`
+            : 'МК не подтвердил прием данных (нет ACK). Возможно прошивка на плате не поддерживает протокол приложения.';
+        markMcuError(ackErrorMessage);
+        mcuRuntimeMetrics.sendFailed += 1;
+        writeMcuLog(
+          'mcu.send.no-ack',
+          {
+            mode: payload.mode,
+            transport: activeTransport,
+            requireSerialAck,
+            sentPorts: sentPorts.map((sentPort) => sentPort.portPath),
+            ackReceivedPorts,
+            ackMissingPorts,
+            responsePreviewByPort: sentPorts.map((sentPort) => ({
+              portPath: sentPort.portPath,
+              responsePreview: String(sentPort.response || '').slice(0, 180),
+            })),
+            hint: 'Проверьте прошивку МК и обработку JSONL протокола',
+          },
+          'error',
+        );
+
+        return {
+          success: false,
+          error: ackErrorMessage,
+          transport: activeTransport,
+          status: getMcuStatus(),
+          sentPorts: sentPorts.map((sentPort) => sentPort.portPath),
+          ackReceivedPorts,
+          ackMissingPorts,
+          failedPorts,
+        };
+      }
+
       const auditFilePath = pathlib.join(
         APP_DATA_DIRS.deviceOutbox,
         `mcu_sent_${Date.now()}.json`,
@@ -2157,18 +2262,22 @@ ipcMain.handle(
       writeMcuLog('mcu.send.success', {
         mode: payload.mode,
         transport: activeTransport,
+        requireSerialAck,
         payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
         sentPorts: sentPorts.map((sentPort) => ({
           portPath: sentPort.portPath,
           bytesWritten: sentPort.bytesWritten,
           responsePreview: sentPort.response.slice(0, 240),
           responsePresent: isValidPath(sentPort.response),
+          ackDetected: hasProtocolAck(sentPort.response),
           powerState:
             activeTransport === MCU_TRANSPORT_WIFI
               ? 'network-link-active'
               : 'likely-powered-via-usb',
         })),
         failedPorts,
+        ackReceivedPorts,
+        ackMissingPorts,
         dataTransmitted: true,
         dataReceivedFromMcu: responsesReceived.length > 0,
         responsePorts: responsesReceived.map((entry) => entry.portPath),
