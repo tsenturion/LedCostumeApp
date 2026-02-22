@@ -1065,7 +1065,7 @@ try {
   $serial.RtsEnable = $false
   $serial.NewLine = "\`n"
   $serial.Open()
-  Start-Sleep -Milliseconds 220
+  Start-Sleep -Milliseconds 900
 
   $lines = [System.IO.File]::ReadAllLines('${escapedPayloadPath}', [System.Text.Encoding]::UTF8)
   $response = ''
@@ -1081,14 +1081,14 @@ try {
     if (${safeInterLineDelayMs} -gt 0) {
       Start-Sleep -Milliseconds ${safeInterLineDelayMs}
     } else {
-      Start-Sleep -Milliseconds 2
+      Start-Sleep -Milliseconds 8
     }
     if ($serial.BytesToRead -gt 0) {
       $response += $serial.ReadExisting()
     }
   }
 
-  $deadline = [DateTime]::UtcNow.AddMilliseconds(1400)
+  $deadline = [DateTime]::UtcNow.AddMilliseconds(2200)
   while ([DateTime]::UtcNow -lt $deadline) {
     if ($serial.BytesToRead -gt 0) {
       $response += $serial.ReadExisting()
