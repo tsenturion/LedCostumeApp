@@ -35,6 +35,8 @@ function SettingsPage({ settingsApi, mcu }) {
           mcu={mcu}
           transportMode={settingsApi.settings.mcu.transport}
           onChangeTransportMode={settingsApi.setMcuTransport}
+          protocolMode={settingsApi.settings.mcu.protocolMode}
+          onChangeProtocolMode={settingsApi.setMcuProtocolMode}
           baudRate={settingsApi.settings.mcu.baudRate}
           onChangeBaudRate={settingsApi.setMcuBaudRate}
           boardProfile={settingsApi.settings.mcu.boardProfile}
@@ -51,6 +53,8 @@ function SettingsPage({ settingsApi, mcu }) {
           onChangeWifiConnectPath={settingsApi.setMcuWifiConnectPath}
           onChangeWifiSendPath={settingsApi.setMcuWifiSendPath}
           onChangeWifiTimeoutMs={settingsApi.setMcuWifiTimeoutMs}
+          testLedColor={settingsApi.settings.mcu.testLedColor}
+          onChangeTestLedColor={settingsApi.setMcuTestLedColor}
           title="Настройки подключения костюмов (МК)"
         />
 

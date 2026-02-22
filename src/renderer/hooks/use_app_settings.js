@@ -5,6 +5,8 @@ const SETTINGS_STORAGE_KEY = 'led-costume-app-settings-v1';
 export const WEMOS_BOARD_PROFILE = 'wemos-d1-mini-esp8266';
 export const MCU_TRANSPORT_SERIAL = 'serial-powershell';
 export const MCU_TRANSPORT_WIFI = 'wifi-http';
+export const MCU_PROTOCOL_JSON_FRAMES = 'json-frames-v1';
+export const MCU_PROTOCOL_RAW_RGB = 'rgb-frames-v1';
 
 export const WEMOS_LED_CHANNELS = Object.freeze([
   { id: 'channel1', label: 'Канал 1' },
@@ -37,9 +39,11 @@ const DEFAULT_WEMOS_LED_PIN_MAP = Object.freeze({
 const DEFAULT_SETTINGS = Object.freeze({
   mcu: {
     transport: MCU_TRANSPORT_SERIAL,
+    protocolMode: MCU_PROTOCOL_JSON_FRAMES,
     baudRate: 115200,
     boardProfile: WEMOS_BOARD_PROFILE,
     allowD0: false,
+    testLedColor: '#FF5500',
     ledPinMap: DEFAULT_WEMOS_LED_PIN_MAP,
     wifi: {
       targets: '',
@@ -97,6 +101,30 @@ const normalizeTransport = (rawTransport) => {
   }
 
   return MCU_TRANSPORT_SERIAL;
+};
+
+const normalizeProtocolMode = (rawProtocolMode) => {
+  const normalized = String(rawProtocolMode || '')
+    .trim()
+    .toLowerCase();
+
+  if (normalized === MCU_PROTOCOL_RAW_RGB) {
+    return MCU_PROTOCOL_RAW_RGB;
+  }
+
+  return MCU_PROTOCOL_JSON_FRAMES;
+};
+
+const normalizeHexColor = (rawColor, fallbackColor) => {
+  const normalized = String(rawColor || '')
+    .trim()
+    .toUpperCase()
+    .replace('#', '');
+  if (/^[0-9A-F]{6}$/.test(normalized)) {
+    return `#${normalized}`;
+  }
+
+  return fallbackColor;
 };
 
 const normalizeWifiProtocol = (rawProtocol) => {
@@ -167,6 +195,7 @@ const migrateLegacyPinMap = (normalizedPinMap) => {
 const mergeWithDefaults = (rawSettings) => ({
   mcu: {
     transport: normalizeTransport(rawSettings?.mcu?.transport),
+    protocolMode: normalizeProtocolMode(rawSettings?.mcu?.protocolMode),
     baudRate: coercePositiveInteger(
       rawSettings?.mcu?.baudRate,
       DEFAULT_SETTINGS.mcu.baudRate,
@@ -175,6 +204,10 @@ const mergeWithDefaults = (rawSettings) => ({
       String(rawSettings?.mcu?.boardProfile || '').trim() ||
       WEMOS_BOARD_PROFILE,
     allowD0: Boolean(rawSettings?.mcu?.allowD0 ?? DEFAULT_SETTINGS.mcu.allowD0),
+    testLedColor: normalizeHexColor(
+      rawSettings?.mcu?.testLedColor,
+      DEFAULT_SETTINGS.mcu.testLedColor,
+    ),
     ledPinMap: migrateLegacyPinMap(
       normalizePinMap(rawSettings?.mcu?.ledPinMap),
     ),
@@ -237,6 +270,16 @@ function useAppSettings() {
     }));
   }, []);
 
+  const setMcuProtocolMode = useCallback((nextProtocolMode) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        protocolMode: normalizeProtocolMode(nextProtocolMode),
+      },
+    }));
+  }, []);
+
   const setMcuLedPin = useCallback((channelId, nextPin) => {
     if (!WEMOS_LED_CHANNELS.some((channel) => channel.id === channelId)) {
       return;
@@ -283,6 +326,16 @@ function useAppSettings() {
         },
       };
     });
+  }, []);
+
+  const setMcuTestLedColor = useCallback((nextColor) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        testLedColor: normalizeHexColor(nextColor, prev.mcu.testLedColor),
+      },
+    }));
   }, []);
 
   const setMcuWifiTargets = useCallback((nextTargets) => {
@@ -383,9 +436,11 @@ function useAppSettings() {
     () => ({
       settings,
       setMcuTransport,
+      setMcuProtocolMode,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,
+      setMcuTestLedColor,
       setMcuWifiTargets,
       setMcuWifiProtocol,
       setMcuWifiPort,
@@ -397,9 +452,11 @@ function useAppSettings() {
     [
       settings,
       setMcuTransport,
+      setMcuProtocolMode,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,
+      setMcuTestLedColor,
       setMcuWifiTargets,
       setMcuWifiProtocol,
       setMcuWifiPort,

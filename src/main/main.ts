@@ -61,7 +61,11 @@ const DEFAULT_WIFI_PORT = 80;
 const DEFAULT_WIFI_CONNECT_PATH = '/status';
 const DEFAULT_WIFI_SEND_PATH = '/scenario';
 const DEFAULT_WIFI_TIMEOUT_MS = 2500;
+const LED_FRAME_MS = 200;
+const LED_FPS = 5;
 const WEMOS_BOARD_PROFILE = 'wemos-d1-mini-esp8266';
+const MCU_PROTOCOL_JSON_FRAMES = 'json-frames-v1';
+const MCU_PROTOCOL_RAW_RGB = 'rgb-frames-v1';
 const WEMOS_PIN_OPTIONS = new Set([
   'D0',
   'D1',
@@ -80,6 +84,7 @@ const DEFAULT_WEMOS_LED_PIN_MAP = Object.freeze({
   channel4: 'D5',
   channel5: 'D1',
 });
+const MCU_CHANNEL_IDS = Object.keys(DEFAULT_WEMOS_LED_PIN_MAP);
 const MCU_SERIAL_PROTOCOL_NAME = 'usb-serial-jsonl-v1';
 const MCU_SERIAL_PROTOCOL_FRAMING = 'newline-delimited-json';
 const MCU_WIFI_PROTOCOL_NAME = 'wifi-http-json-v1';
@@ -131,6 +136,10 @@ type McuTransferResult = {
   statusCode?: number;
   bytesRead?: number;
 };
+
+type McuProtocolMode =
+  | typeof MCU_PROTOCOL_JSON_FRAMES
+  | typeof MCU_PROTOCOL_RAW_RGB;
 
 const mcuConnectionState = {
   connected: false,
@@ -187,6 +196,20 @@ const normalizeMcuTransportMode = (rawTransport: unknown): McuTransportMode => {
   }
 
   return MCU_TRANSPORT_SERIAL;
+};
+
+const normalizeMcuProtocolMode = (
+  rawProtocolMode: unknown,
+): McuProtocolMode => {
+  const normalized = String(rawProtocolMode || '')
+    .trim()
+    .toLowerCase();
+
+  if (normalized === MCU_PROTOCOL_RAW_RGB) {
+    return MCU_PROTOCOL_RAW_RGB;
+  }
+
+  return MCU_PROTOCOL_JSON_FRAMES;
 };
 
 const normalizeWifiProtocol = (rawProtocol: unknown): McuWifiProtocol => {
@@ -977,6 +1000,197 @@ $result | ConvertTo-Json -Compress
   }
 };
 
+const transmitLineStreamToSerialWindows = async ({
+  portPath,
+  baudRate,
+  lines,
+  interLineDelayMs = 0,
+}: {
+  portPath: string;
+  baudRate: number;
+  lines: string[];
+  interLineDelayMs?: number;
+}): Promise<McuTransferResult> => {
+  if (!Array.isArray(lines) || lines.length === 0) {
+    return {
+      success: false,
+      error: 'Нет данных для потоковой передачи в COM-порт',
+    };
+  }
+
+  writeMcuLog('mcu.tx.stream.request', {
+    portPath,
+    baudRate,
+    linesCount: lines.length,
+    interLineDelayMs,
+  });
+
+  if (process.platform !== 'win32') {
+    writeMcuLog(
+      'mcu.tx.stream.skipped',
+      {
+        portPath,
+        reason: 'unsupported-platform',
+        platform: process.platform,
+      },
+      'warn',
+    );
+    return {
+      success: false,
+      error: 'Передача на МК поддерживается только на Windows',
+    };
+  }
+
+  const tempPayloadPath = pathlib.join(
+    os.tmpdir(),
+    `led_mcu_lines_${Date.now()}_${Math.random().toString(16).slice(2)}.txt`,
+  );
+  fs.writeFileSync(tempPayloadPath, lines.join('\n'), 'utf8');
+
+  const escapedPayloadPath = escapePowerShellString(tempPayloadPath);
+  const escapedPortPath = escapePowerShellString(portPath);
+  const safeBaudRate = resolveBaudRate(baudRate);
+  const safeInterLineDelayMs = resolvePositiveInteger(interLineDelayMs, 0, 0);
+
+  const script = `
+$ErrorActionPreference = 'Stop'
+$serial = $null
+$result = @{ success = $false; error = '' }
+try {
+  $serial = New-Object System.IO.Ports.SerialPort '${escapedPortPath}', ${safeBaudRate}, ([System.IO.Ports.Parity]::None), 8, ([System.IO.Ports.StopBits]::One)
+  $serial.Handshake = [System.IO.Ports.Handshake]::None
+  $serial.ReadTimeout = 1000
+  $serial.WriteTimeout = 5000
+  $serial.DtrEnable = $false
+  $serial.RtsEnable = $false
+  $serial.NewLine = "\`n"
+  $serial.Open()
+  Start-Sleep -Milliseconds 220
+
+  $lines = [System.IO.File]::ReadAllLines('${escapedPayloadPath}', [System.Text.Encoding]::UTF8)
+  $response = ''
+  $bytesWritten = 0
+  foreach ($line in $lines) {
+    if ([string]::IsNullOrWhiteSpace($line)) {
+      continue
+    }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($line + "\`n")
+    $serial.BaseStream.Write($bytes, 0, $bytes.Length)
+    $serial.BaseStream.Flush()
+    $bytesWritten += $bytes.Length
+    if (${safeInterLineDelayMs} -gt 0) {
+      Start-Sleep -Milliseconds ${safeInterLineDelayMs}
+    } else {
+      Start-Sleep -Milliseconds 2
+    }
+    if ($serial.BytesToRead -gt 0) {
+      $response += $serial.ReadExisting()
+    }
+  }
+
+  $deadline = [DateTime]::UtcNow.AddMilliseconds(1400)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    if ($serial.BytesToRead -gt 0) {
+      $response += $serial.ReadExisting()
+      Start-Sleep -Milliseconds 60
+      if ($serial.BytesToRead -le 0) {
+        break
+      }
+    } else {
+      Start-Sleep -Milliseconds 60
+    }
+  }
+
+  $result = @{
+    success = $true
+    bytesWritten = $bytesWritten
+    response = $response
+  }
+} catch {
+  $result = @{ success = $false; error = $_.Exception.Message }
+} finally {
+  if ($serial -and $serial.IsOpen) {
+    $serial.Close()
+  }
+  if (Test-Path '${escapedPayloadPath}') {
+    Remove-Item -LiteralPath '${escapedPayloadPath}' -Force -ErrorAction SilentlyContinue
+  }
+}
+$result | ConvertTo-Json -Compress
+`;
+
+  try {
+    const output = await runPowerShellScript(script);
+    const transmitResult = parsePowerShellResult(
+      output,
+      'Не удалось передать поток кадров в COM-порт',
+    );
+    const responseText = transmitResult.response || '';
+    const responseBytes = Buffer.byteLength(responseText, 'utf8');
+    if (transmitResult.success) {
+      mcuRuntimeMetrics.txMessages += 1;
+      mcuRuntimeMetrics.txBytes += Number(transmitResult.bytesWritten || 0);
+      if (responseBytes > 0) {
+        mcuRuntimeMetrics.rxMessages += 1;
+        mcuRuntimeMetrics.rxBytes += responseBytes;
+      }
+      mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+    } else if (isValidPath(transmitResult.error)) {
+      markMcuError(String(transmitResult.error));
+    }
+    writeMcuLog(
+      'mcu.tx.stream.result',
+      {
+        portPath,
+        baudRate: safeBaudRate,
+        linesCount: lines.length,
+        interLineDelayMs: safeInterLineDelayMs,
+        success: transmitResult.success,
+        sentBytes: transmitResult.bytesWritten || 0,
+        rxBytes: responseBytes,
+        ackDetected: hasProtocolAck(responseText),
+        responsePreview: responseText.slice(0, 400),
+        error: transmitResult.error || '',
+        rawError: transmitResult.rawError || '',
+      },
+      transmitResult.success ? 'info' : 'warn',
+    );
+    return transmitResult;
+  } catch (error: any) {
+    try {
+      fs.rmSync(tempPayloadPath, { force: true });
+    } catch (_cleanupError) {
+      // Ошибка очистки временного файла не влияет на передачу
+    }
+
+    const rawErrorMessage = String(
+      error?.message || error || 'Не удалось передать поток кадров в COM-порт',
+    );
+    const errorMessage = humanizeSerialErrorMessage(
+      rawErrorMessage,
+      'Не удалось передать поток кадров в COM-порт',
+    );
+    markMcuError(errorMessage);
+    writeMcuLog(
+      'mcu.tx.stream.error',
+      {
+        portPath,
+        baudRate: safeBaudRate,
+        linesCount: lines.length,
+        interLineDelayMs: safeInterLineDelayMs,
+        error: errorMessage,
+        rawError: rawErrorMessage,
+      },
+      'error',
+    );
+    return {
+      success: false,
+      error: errorMessage,
+      rawError: rawErrorMessage,
+    };
+  }
+};
+
 const runHttpRequest = async ({
   url,
   method,
@@ -1192,6 +1406,21 @@ const normalizeWemosPinName = (rawPin: unknown, fallbackPin: string) => {
   return fallbackPin;
 };
 
+const normalizeHexColorToken = (
+  rawColor: unknown,
+  fallbackColor = 'FF5500',
+) => {
+  const normalized = String(rawColor || '')
+    .trim()
+    .toUpperCase()
+    .replace('#', '');
+  if (/^[0-9A-F]{6}$/.test(normalized)) {
+    return normalized;
+  }
+
+  return fallbackColor;
+};
+
 const normalizeMcuDeviceConfig = (rawConfig: any) => {
   const resolvedPinMap: Record<string, string> = {};
   Object.keys(DEFAULT_WEMOS_LED_PIN_MAP).forEach((channelId) => {
@@ -1220,8 +1449,10 @@ const normalizeMcuDeviceConfig = (rawConfig: any) => {
   return {
     boardProfile:
       String(rawConfig?.boardProfile || '').trim() || WEMOS_BOARD_PROFILE,
+    protocolMode: normalizeMcuProtocolMode(rawConfig?.protocolMode),
     baudRate: resolveBaudRate(rawConfig?.baudRate),
     allowD0,
+    testLedColor: normalizeHexColorToken(rawConfig?.testLedColor, 'FF5500'),
     ledPinMap: resolvedPinMap,
     warnings,
   };
@@ -1430,6 +1661,762 @@ const resolveAssetPath = (
   }
 
   return pathlib.resolve(normalized);
+};
+
+type LedTarget = {
+  channelId: string;
+  ledIndex: number;
+};
+
+type PatternSegment = {
+  start: number;
+  end: number;
+  color: string;
+};
+
+type NormalizedPatternSequence = {
+  id: string;
+  leds: string[];
+  segments: PatternSegment[];
+};
+
+type RuntimeSequence = {
+  id: string;
+  targets: LedTarget[];
+  segments: PatternSegment[];
+};
+
+type CompiledFrameRow = {
+  rowId: string;
+  costumePath: string;
+  frameMs: number;
+  totalDurationMs: number;
+  channelLedCounts: Record<string, number>;
+  frames: Record<string, string[]>[];
+  warnings: string[];
+};
+
+type CompiledScenarioFrames = {
+  rows: CompiledFrameRow[];
+  warnings: string[];
+  frameMs: number;
+  fps: number;
+};
+
+const normalizeLedKey = (rawValue: unknown) => {
+  return String(rawValue || '')
+    .trim()
+    .toLowerCase();
+};
+
+const parseLegacySequenceStringToSegments = (
+  rawSequence: unknown,
+  frameMs: number,
+): PatternSegment[] => {
+  if (!isValidPath(rawSequence)) {
+    return [];
+  }
+
+  const segments: PatternSegment[] = [];
+  const tokens = String(rawSequence).split(',');
+  let activeColor = '';
+  tokens.forEach((token, tokenIndex) => {
+    const normalizedColor = normalizeHexColorToken(token, '');
+    if (normalizedColor) {
+      activeColor = normalizedColor;
+    }
+
+    if (!activeColor) {
+      return;
+    }
+
+    const start = tokenIndex * frameMs;
+    const end = start + frameMs;
+    const previousSegment = segments[segments.length - 1];
+    if (
+      previousSegment &&
+      previousSegment.color === activeColor &&
+      previousSegment.end === start
+    ) {
+      previousSegment.end = end;
+      return;
+    }
+
+    segments.push({
+      start,
+      end,
+      color: activeColor,
+    });
+  });
+
+  return segments;
+};
+
+const extractPatternSequencesForMcu = (
+  patternPayload: any,
+  frameMs: number,
+): {
+  sequences: NormalizedPatternSequence[];
+  warnings: string[];
+  maxDurationMs: number;
+} => {
+  const warnings: string[] = [];
+  const normalizedSequences: NormalizedPatternSequence[] = [];
+  let maxDurationMs = 0;
+
+  const directSequences = Array.isArray(patternPayload?.pattern?.seqs)
+    ? patternPayload.pattern.seqs
+    : [];
+  if (directSequences.length > 0) {
+    directSequences.forEach((sequenceEntry: any, sequenceIndex: number) => {
+      const leds = Array.isArray(sequenceEntry?.leds)
+        ? sequenceEntry.leds
+            .map((ledName: unknown) => String(ledName || '').trim())
+            .filter((ledName: string) => ledName.length > 0)
+        : [];
+      const segments = Array.isArray(sequenceEntry?.sequence)
+        ? sequenceEntry.sequence
+            .map((segment: any) => {
+              const start = Number(segment?.start);
+              const end = Number(segment?.end);
+              const color = normalizeHexColorToken(segment?.color, '');
+              if (
+                !Number.isFinite(start) ||
+                !Number.isFinite(end) ||
+                end <= start ||
+                !color
+              ) {
+                return null;
+              }
+              return {
+                start: Math.max(0, Math.floor(start)),
+                end: Math.max(0, Math.floor(end)),
+                color,
+              };
+            })
+            .filter((segment: PatternSegment | null) => Boolean(segment))
+        : [];
+      if (segments.length > 0) {
+        maxDurationMs = Math.max(
+          maxDurationMs,
+          ...segments.map((segment) => segment.end),
+        );
+      }
+      normalizedSequences.push({
+        id: String(sequenceEntry?.id || `seq_${sequenceIndex}`),
+        leds,
+        segments,
+      });
+    });
+
+    return {
+      sequences: normalizedSequences,
+      warnings,
+      maxDurationMs,
+    };
+  }
+
+  const legacyLedSequences = patternPayload?.musicTrack?.ledSequences;
+  if (!legacyLedSequences || typeof legacyLedSequences !== 'object') {
+    warnings.push(
+      'В паттерне не найдены данные sequence для компиляции кадров',
+    );
+    return {
+      sequences: [],
+      warnings,
+      maxDurationMs: 0,
+    };
+  }
+
+  const sequenceToLeds = new Map<string, string[]>();
+  const legacyLedsConfig = patternPayload?.musicTrack?.leds;
+  if (legacyLedsConfig && typeof legacyLedsConfig === 'object') {
+    Object.entries(legacyLedsConfig).forEach(([ledName, ledSettings]: any) => {
+      const sequenceName = String(ledSettings?.sequence || '').trim();
+      if (!sequenceName) {
+        return;
+      }
+      const nextLeds = sequenceToLeds.get(sequenceName) || [];
+      nextLeds.push(String(ledName || '').trim());
+      sequenceToLeds.set(sequenceName, nextLeds);
+    });
+  }
+
+  Object.entries(legacyLedSequences).forEach(
+    ([sequenceName, sequenceString], sequenceIndex) => {
+      const segments = parseLegacySequenceStringToSegments(
+        sequenceString,
+        frameMs,
+      );
+      if (segments.length > 0) {
+        maxDurationMs = Math.max(
+          maxDurationMs,
+          ...segments.map((segment) => segment.end),
+        );
+      }
+      normalizedSequences.push({
+        id: String(sequenceName || `legacy_seq_${sequenceIndex}`),
+        leds: sequenceToLeds.get(String(sequenceName || '')) || [],
+        segments,
+      });
+    },
+  );
+
+  return {
+    sequences: normalizedSequences,
+    warnings,
+    maxDurationMs,
+  };
+};
+
+const resolveMcuAssetPath = (rawPath: unknown, scenarioDir = '') => {
+  const resolved = resolveAssetPath(rawPath, undefined, scenarioDir);
+  if (resolved && fs.existsSync(resolved)) {
+    return resolved;
+  }
+
+  if (isValidPath(rawPath)) {
+    const fallback = resolveInputPath(String(rawPath).trim());
+    if (fs.existsSync(fallback)) {
+      return fallback;
+    }
+  }
+
+  return resolved;
+};
+
+const buildCostumeLayoutForMcu = (costumePayload: any) => {
+  const warnings: string[] = [];
+  const rawParts = Array.isArray(costumePayload?.parts)
+    ? costumePayload.parts
+    : [];
+  const normalizedParts: {
+    name: string;
+    portNumber: number;
+    ledsCount: number;
+  }[] = [];
+
+  if (rawParts.length > 0) {
+    rawParts.forEach((partEntry: any, partIndex: number) => {
+      const name = String(partEntry?.name || `part_${partIndex + 1}`).trim();
+      if (!name) {
+        return;
+      }
+      const portNumber = Math.min(
+        MCU_CHANNEL_IDS.length,
+        Math.max(
+          1,
+          resolvePositiveInteger(partEntry?.port_number, partIndex + 1),
+        ),
+      );
+      const ledsCount = resolvePositiveInteger(
+        partEntry?.leds_count ??
+          partEntry?.led_count ??
+          (Array.isArray(partEntry?.leds_positions)
+            ? partEntry.leds_positions.length
+            : 0),
+        0,
+        0,
+      );
+      if (ledsCount <= 0) {
+        return;
+      }
+      normalizedParts.push({
+        name,
+        portNumber,
+        ledsCount,
+      });
+    });
+  }
+
+  if (
+    normalizedParts.length === 0 &&
+    Array.isArray(costumePayload?.body_parts)
+  ) {
+    costumePayload.body_parts.forEach((partEntry: any, partIndex: number) => {
+      const baseName = String(partEntry?.name || `part_${partIndex + 1}`)
+        .trim()
+        .replace(/\s+/g, '_')
+        .toLowerCase();
+      const portNumber = Math.min(
+        MCU_CHANNEL_IDS.length,
+        Math.max(
+          1,
+          resolvePositiveInteger(partEntry?.port_number, partIndex + 1),
+        ),
+      );
+      const frontLedCount = resolvePositiveInteger(
+        partEntry?.front_led_strip?.led_count ??
+          (Array.isArray(partEntry?.front_led_strip?.led_positions)
+            ? partEntry.front_led_strip.led_positions.length
+            : 0),
+        0,
+        0,
+      );
+      const backLedCount = resolvePositiveInteger(
+        partEntry?.back_led_strip?.led_count ??
+          (Array.isArray(partEntry?.back_led_strip?.led_positions)
+            ? partEntry.back_led_strip.led_positions.length
+            : 0),
+        0,
+        0,
+      );
+
+      if (frontLedCount > 0) {
+        normalizedParts.push({
+          name: `${baseName}_front`,
+          portNumber,
+          ledsCount: frontLedCount,
+        });
+      }
+      if (backLedCount > 0) {
+        normalizedParts.push({
+          name: `${baseName}_back`,
+          portNumber,
+          ledsCount: backLedCount,
+        });
+      }
+    });
+  }
+
+  const channelOffsets: Record<string, number> = {};
+  const channelLedCounts: Record<string, number> = {};
+  const partMap = new Map<
+    string,
+    {
+      channelId: string;
+      offset: number;
+      ledsCount: number;
+    }
+  >();
+  const linearTargets: LedTarget[] = [];
+
+  normalizedParts.forEach((partEntry) => {
+    const channelId = `channel${partEntry.portNumber}`;
+    const offset = channelOffsets[channelId] || 0;
+    const partKey = normalizeLedKey(partEntry.name);
+    partMap.set(partKey, {
+      channelId,
+      offset,
+      ledsCount: partEntry.ledsCount,
+    });
+    channelOffsets[channelId] = offset + partEntry.ledsCount;
+    channelLedCounts[channelId] = channelOffsets[channelId];
+
+    const basePartKey = partKey.replace(/_(front|back)$/i, '');
+    if (basePartKey && !partMap.has(basePartKey)) {
+      partMap.set(basePartKey, {
+        channelId,
+        offset,
+        ledsCount: partEntry.ledsCount,
+      });
+    }
+
+    for (let ledOffset = 0; ledOffset < partEntry.ledsCount; ledOffset += 1) {
+      linearTargets.push({
+        channelId,
+        ledIndex: offset + ledOffset,
+      });
+    }
+  });
+
+  MCU_CHANNEL_IDS.forEach((channelId) => {
+    if (!Number.isFinite(channelLedCounts[channelId])) {
+      channelLedCounts[channelId] = 10;
+    }
+  });
+
+  if (normalizedParts.length === 0) {
+    warnings.push(
+      'В костюме не найдены части тела с LED. Для всех каналов применено значение по умолчанию 10.',
+    );
+  }
+
+  return {
+    partMap,
+    linearTargets,
+    channelLedCounts,
+    warnings,
+  };
+};
+
+const resolveLedTargetForMcu = (
+  ledName: string,
+  layout: {
+    partMap: Map<
+      string,
+      { channelId: string; offset: number; ledsCount: number }
+    >;
+    linearTargets: LedTarget[];
+    channelLedCounts: Record<string, number>;
+  },
+): LedTarget | null => {
+  const normalizedLedName = normalizeLedKey(ledName);
+  if (!normalizedLedName) {
+    return null;
+  }
+
+  const partMatch = normalizedLedName.match(/^(.+)_([0-9]+)$/);
+  if (partMatch) {
+    const partName = normalizeLedKey(partMatch[1]);
+    const ledIndex = Number(partMatch[2]);
+    const partEntry = layout.partMap.get(partName);
+    if (
+      partEntry &&
+      Number.isFinite(ledIndex) &&
+      ledIndex >= 0 &&
+      ledIndex < partEntry.ledsCount
+    ) {
+      return {
+        channelId: partEntry.channelId,
+        ledIndex: partEntry.offset + ledIndex,
+      };
+    }
+  }
+
+  const channelMatch = normalizedLedName.match(
+    /^channel([1-9]\d*)[_:\-.]?led([0-9]+)$/,
+  );
+  if (channelMatch) {
+    const channelId = `channel${Number(channelMatch[1])}`;
+    const ledIndex = Number(channelMatch[2]);
+    const ledsCount = Number(layout.channelLedCounts[channelId] || 0);
+    if (
+      ledsCount > 0 &&
+      Number.isFinite(ledIndex) &&
+      ledIndex >= 0 &&
+      ledIndex < ledsCount
+    ) {
+      return {
+        channelId,
+        ledIndex,
+      };
+    }
+  }
+
+  const linearMatch = normalizedLedName.match(/^led([0-9]+)$/);
+  if (linearMatch) {
+    const linearIndex = Number(linearMatch[1]) - 1;
+    if (
+      Number.isFinite(linearIndex) &&
+      linearIndex >= 0 &&
+      linearIndex < layout.linearTargets.length
+    ) {
+      return layout.linearTargets[linearIndex];
+    }
+  }
+
+  return null;
+};
+
+const dedupeLedTargets = (targets: LedTarget[]) => {
+  const uniqueTargets = new Map<string, LedTarget>();
+  targets.forEach((targetEntry) => {
+    const key = `${targetEntry.channelId}:${targetEntry.ledIndex}`;
+    if (!uniqueTargets.has(key)) {
+      uniqueTargets.set(key, targetEntry);
+    }
+  });
+  return Array.from(uniqueTargets.values());
+};
+
+const createBlankFrame = (channelLedCounts: Record<string, number>) => {
+  const frame: Record<string, string[]> = {};
+  Object.keys(channelLedCounts).forEach((channelId) => {
+    const ledCount = resolvePositiveInteger(channelLedCounts[channelId], 0, 0);
+    frame[channelId] = Array.from({ length: ledCount }, () => '000000');
+  });
+  return frame;
+};
+
+const buildFramesFromRuntimeSequences = ({
+  runtimeSequences,
+  channelLedCounts,
+  totalDurationMs,
+  frameMs,
+}: {
+  runtimeSequences: RuntimeSequence[];
+  channelLedCounts: Record<string, number>;
+  totalDurationMs: number;
+  frameMs: number;
+}) => {
+  const frameCount = Math.max(
+    1,
+    Math.ceil(Math.max(frameMs, totalDurationMs) / frameMs),
+  );
+  const frames = Array.from({ length: frameCount }, () =>
+    createBlankFrame(channelLedCounts),
+  );
+
+  runtimeSequences.forEach((sequenceEntry) => {
+    sequenceEntry.segments.forEach((segment) => {
+      const startFrame = Math.max(0, Math.floor(segment.start / frameMs));
+      const endFrameExclusive = Math.min(
+        frameCount,
+        Math.max(startFrame + 1, Math.ceil(segment.end / frameMs)),
+      );
+      for (
+        let frameIndex = startFrame;
+        frameIndex < endFrameExclusive;
+        frameIndex += 1
+      ) {
+        const frameEntry = frames[frameIndex];
+        sequenceEntry.targets.forEach((targetEntry) => {
+          const channelFrame = frameEntry[targetEntry.channelId];
+          if (
+            Array.isArray(channelFrame) &&
+            targetEntry.ledIndex >= 0 &&
+            targetEntry.ledIndex < channelFrame.length
+          ) {
+            channelFrame[targetEntry.ledIndex] = segment.color;
+          }
+        });
+      }
+    });
+  });
+
+  return frames;
+};
+
+const compileScenarioRowsToFrames = ({
+  scenarioData,
+  frameMs,
+  scenarioDir,
+}: {
+  scenarioData: any[];
+  frameMs: number;
+  scenarioDir?: string;
+}): CompiledScenarioFrames => {
+  const warnings: string[] = [];
+  const compiledRows: CompiledFrameRow[] = [];
+  const safeFrameMs = resolvePositiveInteger(frameMs, LED_FRAME_MS);
+
+  (Array.isArray(scenarioData) ? scenarioData : []).forEach(
+    (scenarioRow: any, rowIndex: number) => {
+      const rowId = isValidPath(scenarioRow?.id)
+        ? String(scenarioRow.id)
+        : `row_${rowIndex + 1}`;
+      const costumePathRaw = isValidPath(scenarioRow?.costume)
+        ? String(scenarioRow.costume).trim()
+        : '';
+      if (!costumePathRaw) {
+        warnings.push(`Строка ${rowId}: не указан костюм`);
+        return;
+      }
+
+      const resolvedCostumePath = resolveMcuAssetPath(
+        costumePathRaw,
+        scenarioDir,
+      );
+      if (
+        !isValidPath(resolvedCostumePath) ||
+        !fs.existsSync(resolvedCostumePath)
+      ) {
+        warnings.push(
+          `Строка ${rowId}: файл костюма не найден (${costumePathRaw})`,
+        );
+        return;
+      }
+
+      const loadedCostume = tryReadJsonFile(resolvedCostumePath);
+      if (!loadedCostume) {
+        warnings.push(
+          `Строка ${rowId}: не удалось прочитать костюм (${resolvedCostumePath})`,
+        );
+        return;
+      }
+
+      const layout = buildCostumeLayoutForMcu(loadedCostume);
+      warnings.push(
+        ...layout.warnings.map((warning) => `Строка ${rowId}: ${warning}`),
+      );
+
+      const patternRefs = Array.isArray(scenarioRow?.patterns)
+        ? scenarioRow.patterns
+        : [];
+      const runtimeSequences: RuntimeSequence[] = [];
+      let timelineOffsetMs = 0;
+
+      patternRefs.forEach((patternRef: any, patternIndex: number) => {
+        const pauseMs = resolvePositiveInteger(patternRef?.pause_len, 0, 0);
+        if (!isValidPath(patternRef?.name)) {
+          timelineOffsetMs += pauseMs;
+          return;
+        }
+
+        const resolvedPatternPath = resolveMcuAssetPath(
+          patternRef.name,
+          scenarioDir,
+        );
+        if (
+          !isValidPath(resolvedPatternPath) ||
+          !fs.existsSync(resolvedPatternPath)
+        ) {
+          warnings.push(
+            `Строка ${rowId}: файл паттерна не найден (${String(patternRef.name)})`,
+          );
+          timelineOffsetMs += pauseMs;
+          return;
+        }
+
+        const loadedPattern = tryReadJsonFile(resolvedPatternPath);
+        if (!loadedPattern) {
+          warnings.push(
+            `Строка ${rowId}: не удалось прочитать паттерн (${resolvedPatternPath})`,
+          );
+          timelineOffsetMs += pauseMs;
+          return;
+        }
+
+        const extractedPattern = extractPatternSequencesForMcu(
+          loadedPattern,
+          safeFrameMs,
+        );
+        warnings.push(
+          ...extractedPattern.warnings.map(
+            (warning) =>
+              `Строка ${rowId}, паттерн ${patternIndex + 1}: ${warning}`,
+          ),
+        );
+
+        let patternDurationMs = extractedPattern.maxDurationMs;
+        extractedPattern.sequences.forEach((sequenceEntry, sequenceIndex) => {
+          const resolvedTargets = dedupeLedTargets(
+            sequenceEntry.leds
+              .map((ledName) => resolveLedTargetForMcu(ledName, layout))
+              .filter((target): target is LedTarget => Boolean(target)),
+          );
+          if (!resolvedTargets.length || !sequenceEntry.segments.length) {
+            return;
+          }
+          patternDurationMs = Math.max(
+            patternDurationMs,
+            ...sequenceEntry.segments.map((segment) => segment.end),
+          );
+          runtimeSequences.push({
+            id: `${rowId}_p${patternIndex + 1}_s${sequenceIndex + 1}`,
+            targets: resolvedTargets,
+            segments: sequenceEntry.segments.map((segment) => ({
+              start: segment.start + timelineOffsetMs,
+              end: segment.end + timelineOffsetMs,
+              color: segment.color,
+            })),
+          });
+        });
+
+        timelineOffsetMs += patternDurationMs + pauseMs;
+      });
+
+      const totalDurationMs = Math.max(safeFrameMs, timelineOffsetMs);
+      const frames = buildFramesFromRuntimeSequences({
+        runtimeSequences,
+        channelLedCounts: layout.channelLedCounts,
+        totalDurationMs,
+        frameMs: safeFrameMs,
+      });
+
+      compiledRows.push({
+        rowId,
+        costumePath: resolvedCostumePath,
+        frameMs: safeFrameMs,
+        totalDurationMs,
+        channelLedCounts: layout.channelLedCounts,
+        frames,
+        warnings: [],
+      });
+    },
+  );
+
+  return {
+    rows: compiledRows,
+    warnings,
+    frameMs: safeFrameMs,
+    fps: LED_FPS,
+  };
+};
+
+const getOrderedChannelIds = (channelLedCounts: Record<string, number>) => {
+  const knownChannelIds = MCU_CHANNEL_IDS.filter((channelId) =>
+    Object.prototype.hasOwnProperty.call(channelLedCounts, channelId),
+  );
+  const extraChannelIds = Object.keys(channelLedCounts).filter(
+    (channelId) => !MCU_CHANNEL_IDS.includes(channelId),
+  );
+  return [...knownChannelIds, ...extraChannelIds];
+};
+
+const buildJsonFrameStreamLines = ({
+  compiledRow,
+  mode,
+}: {
+  compiledRow: CompiledFrameRow;
+  mode: string;
+}) => {
+  const lines: string[] = [];
+  lines.push(
+    JSON.stringify({
+      protocolVersion: 1,
+      protocolMode: MCU_PROTOCOL_JSON_FRAMES,
+      type: 'start',
+      mode,
+      frameMs: compiledRow.frameMs,
+      fps: LED_FPS,
+      rowId: compiledRow.rowId,
+      totalFrames: compiledRow.frames.length,
+      channelLedCounts: compiledRow.channelLedCounts,
+    }),
+  );
+  compiledRow.frames.forEach((frameEntry, frameIndex) => {
+    lines.push(
+      JSON.stringify({
+        protocolVersion: 1,
+        protocolMode: MCU_PROTOCOL_JSON_FRAMES,
+        type: 'frame',
+        rowId: compiledRow.rowId,
+        index: frameIndex,
+        channels: frameEntry,
+      }),
+    );
+  });
+  lines.push(
+    JSON.stringify({
+      protocolVersion: 1,
+      protocolMode: MCU_PROTOCOL_JSON_FRAMES,
+      type: 'end',
+      rowId: compiledRow.rowId,
+      totalFrames: compiledRow.frames.length,
+    }),
+  );
+  return lines;
+};
+
+const buildRawRgbFrameStreamLines = ({
+  compiledRow,
+  mode,
+}: {
+  compiledRow: CompiledFrameRow;
+  mode: string;
+}) => {
+  const orderedChannelIds = getOrderedChannelIds(compiledRow.channelLedCounts);
+  const channelSpec = orderedChannelIds
+    .map(
+      (channelId) => `${channelId}:${compiledRow.channelLedCounts[channelId]}`,
+    )
+    .join(',');
+  const lines: string[] = [
+    `START|${mode}|${compiledRow.frameMs}|${compiledRow.frames.length}|${channelSpec}`,
+  ];
+
+  compiledRow.frames.forEach((frameEntry, frameIndex) => {
+    const channelChunks = orderedChannelIds.map((channelId) =>
+      Array.isArray(frameEntry[channelId])
+        ? frameEntry[channelId].join(',')
+        : '',
+    );
+    lines.push(`FRAME|${frameIndex}|${channelChunks.join('|')}`);
+  });
+  lines.push(`END|${compiledRow.frames.length}`);
+  return lines;
 };
 
 const collectScenarioAssetPaths = (scenarioPath: string) => {
@@ -2181,6 +3168,80 @@ ipcMain.handle('mcu:connect', async (event, payload) => {
   };
 });
 
+const pickCompiledRowForTarget = ({
+  rows,
+  targetIndex,
+  targetsCount,
+}: {
+  rows: CompiledFrameRow[];
+  targetIndex: number;
+  targetsCount: number;
+}) => {
+  if (!rows.length) {
+    return null;
+  }
+  if (rows.length === 1) {
+    return rows[0];
+  }
+  if (targetsCount === rows.length) {
+    return rows[targetIndex];
+  }
+  if (targetsCount <= 1) {
+    return rows[0];
+  }
+  return rows[targetIndex % rows.length];
+};
+
+const buildTestLedFrameRow = ({
+  colorHex,
+  frameMs,
+}: {
+  colorHex: string;
+  frameMs: number;
+}): CompiledFrameRow => {
+  const channelLedCounts: Record<string, number> = {};
+  MCU_CHANNEL_IDS.forEach((channelId) => {
+    channelLedCounts[channelId] = 10;
+  });
+
+  const frame: Record<string, string[]> = {};
+  Object.entries(channelLedCounts).forEach(([channelId, ledCount]) => {
+    frame[channelId] = Array.from({ length: ledCount }, () => colorHex);
+  });
+
+  return {
+    rowId: 'test-led',
+    costumePath: '',
+    frameMs,
+    totalDurationMs: frameMs,
+    channelLedCounts,
+    frames: [frame],
+    warnings: [],
+  };
+};
+
+const buildFrameStreamLinesByProtocol = ({
+  protocolMode,
+  compiledRow,
+  mode,
+}: {
+  protocolMode: McuProtocolMode;
+  compiledRow: CompiledFrameRow;
+  mode: string;
+}) => {
+  if (protocolMode === MCU_PROTOCOL_RAW_RGB) {
+    return buildRawRgbFrameStreamLines({
+      compiledRow,
+      mode,
+    });
+  }
+
+  return buildJsonFrameStreamLines({
+    compiledRow,
+    mode,
+  });
+};
+
 ipcMain.handle('mcu:disconnect', async () => {
   const previousStatus = getMcuStatus();
   mcuConnectionState.connected = false;
@@ -2213,12 +3274,17 @@ ipcMain.handle(
       : requestedTransport;
     const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
     const requireSerialAck = Boolean(deviceConfig?.requireSerialAck ?? false);
+    const normalizedDeviceConfig = normalizeMcuDeviceConfig(deviceConfig);
+    const protocolMode = normalizeMcuProtocolMode(
+      deviceConfig?.protocolMode || normalizedDeviceConfig.protocolMode,
+    );
 
     mcuRuntimeMetrics.sendAttempts += 1;
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
     writeMcuLog('mcu.send.request', {
       mode: normalizedMode,
       transport: activeTransport,
+      protocolMode,
       rows: Array.isArray(scenarioData) ? scenarioData.length : -1,
       connectedPorts: mcuConnectionState.connectedPorts,
       connectedTargets: mcuConnectionState.connectedTargets,
@@ -2262,36 +3328,43 @@ ipcMain.handle(
     try {
       ensureDataDirectories();
       ensureDirectory(APP_DATA_DIRS.deviceOutbox);
-      const normalizedDeviceConfig = normalizeMcuDeviceConfig(deviceConfig);
       const protocol = getProtocolByTransport(activeTransport);
-
-      const payload = {
-        protocolVersion: 1,
-        createdAt: new Date().toISOString(),
-        mode: normalizedMode,
-        transport: activeTransport,
-        connection: getMcuStatus(),
-        deviceConfig: {
-          ...normalizedDeviceConfig,
+      const compiledScenario = compileScenarioRowsToFrames({
+        scenarioData,
+        frameMs: LED_FRAME_MS,
+      });
+      const compilationWarnings = [...compiledScenario.warnings];
+      if (!compiledScenario.rows.length) {
+        const compileError =
+          compilationWarnings[0] ||
+          'Не удалось скомпилировать сценарий в кадры LED';
+        markMcuError(compileError);
+        mcuRuntimeMetrics.sendFailed += 1;
+        writeMcuLog(
+          'mcu.send.compile-failed',
+          {
+            mode: normalizedMode,
+            transport: activeTransport,
+            protocolMode,
+            rows: Array.isArray(scenarioData) ? scenarioData.length : -1,
+            warnings: compilationWarnings,
+          },
+          'error',
+        );
+        return {
+          success: false,
+          error: compileError,
+          warnings: compilationWarnings,
           transport: activeTransport,
-          wifi: normalizedWifiConfig,
-          requireSerialAck,
-        },
-        protocol,
-        scenario: scenarioData,
-        hardware: {
-          board: 'Wemos D1 mini (ESP8266)',
-          channels: 5,
-          ledsPerChannel: 10,
-          suitsPlanned: 5,
-          pinMapDefault: DEFAULT_WEMOS_LED_PIN_MAP,
-        },
-      };
+          status: getMcuStatus(),
+        };
+      }
 
-      const payloadText = JSON.stringify(payload);
       let transmissionResults: {
         portPath: string;
         transferResult: McuTransferResult;
+        rowId: string;
+        payloadBytesEstimate: number;
       }[] = [];
       if (activeTransport === MCU_TRANSPORT_WIFI) {
         const targetWifiNodes =
@@ -2304,7 +3377,7 @@ ipcMain.handle(
           writeMcuLog(
             'mcu.send.no-target-ports',
             {
-              mode: payload.mode,
+              mode: normalizedMode,
               transport: activeTransport,
             },
             'warn',
@@ -2319,13 +3392,42 @@ ipcMain.handle(
         }
 
         transmissionResults = await Promise.all(
-          targetWifiNodes.map(async (target) => {
+          targetWifiNodes.map(async (target, targetIndex) => {
+            const targetRow = pickCompiledRowForTarget({
+              rows: compiledScenario.rows,
+              targetIndex,
+              targetsCount: targetWifiNodes.length,
+            });
+            if (!targetRow) {
+              return {
+                portPath: target.id,
+                rowId: '',
+                payloadBytesEstimate: 0,
+                transferResult: {
+                  success: false,
+                  error: 'Не удалось подобрать строку сценария для Wi-Fi узла',
+                },
+              };
+            }
+            const payload = {
+              protocolVersion: 1,
+              protocolMode,
+              mode: normalizedMode,
+              frameMs: targetRow.frameMs,
+              fps: LED_FPS,
+              rowId: targetRow.rowId,
+              channelLedCounts: targetRow.channelLedCounts,
+              frames: targetRow.frames,
+            };
+            const payloadText = JSON.stringify(payload);
             const transferResult = await transmitPayloadToWifiTarget({
               target,
               payloadText,
             });
             return {
               portPath: target.id,
+              rowId: targetRow.rowId,
+              payloadBytesEstimate: Buffer.byteLength(payloadText, 'utf8'),
               transferResult,
             };
           }),
@@ -2346,7 +3448,7 @@ ipcMain.handle(
           writeMcuLog(
             'mcu.send.no-target-ports',
             {
-              mode: payload.mode,
+              mode: normalizedMode,
               transport: activeTransport,
             },
             'warn',
@@ -2360,16 +3462,46 @@ ipcMain.handle(
           };
         }
 
+        const interLineDelayMs =
+          normalizedMode === 'play' ? compiledScenario.frameMs : 0;
         transmissionResults = await Promise.all(
-          targetPorts.map(async (targetPortPath) => {
-            const transferResult = await transmitPayloadToSerialWindows({
+          targetPorts.map(async (targetPortPath, targetIndex) => {
+            const targetRow = pickCompiledRowForTarget({
+              rows: compiledScenario.rows,
+              targetIndex,
+              targetsCount: targetPorts.length,
+            });
+            if (!targetRow) {
+              return {
+                portPath: targetPortPath,
+                rowId: '',
+                payloadBytesEstimate: 0,
+                transferResult: {
+                  success: false,
+                  error: 'Не удалось подобрать строку сценария для COM-порта',
+                },
+              };
+            }
+            const lines = buildFrameStreamLinesByProtocol({
+              protocolMode,
+              compiledRow: targetRow,
+              mode: normalizedMode,
+            });
+            const transferResult = await transmitLineStreamToSerialWindows({
               portPath: targetPortPath,
               baudRate: mcuConnectionState.baudRate,
-              payloadText,
+              lines,
+              interLineDelayMs,
             });
+            const payloadBytesEstimate = Buffer.byteLength(
+              lines.join('\n'),
+              'utf8',
+            );
 
             return {
               portPath: targetPortPath,
+              rowId: targetRow.rowId,
+              payloadBytesEstimate,
               transferResult,
             };
           }),
@@ -2385,7 +3517,7 @@ ipcMain.handle(
         .map((entry) => ({
           portPath: entry.portPath,
           bytesWritten:
-            entry.transferResult.bytesWritten || Buffer.byteLength(payloadText),
+            entry.transferResult.bytesWritten || entry.payloadBytesEstimate,
           response: entry.transferResult.response || '',
         }));
       const failedPorts: { portPath: string; error: string }[] =
@@ -2406,11 +3538,16 @@ ipcMain.handle(
         writeMcuLog(
           'mcu.send.failed',
           {
-            mode: payload.mode,
+            mode: normalizedMode,
             transport: activeTransport,
+            protocolMode,
             targetPorts: transmissionResults.map((entry) => entry.portPath),
             failedPorts,
-            payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
+            rows: compiledScenario.rows.map((row) => ({
+              rowId: row.rowId,
+              frames: row.frames.length,
+            })),
+            warnings: compilationWarnings,
             dataTransmitted: false,
             dataReceivedFromMcu: false,
             powerState:
@@ -2456,8 +3593,9 @@ ipcMain.handle(
         writeMcuLog(
           'mcu.send.no-ack',
           {
-            mode: payload.mode,
+            mode: normalizedMode,
             transport: activeTransport,
+            protocolMode,
             requireSerialAck,
             sentPorts: sentPorts.map((sentPort) => sentPort.portPath),
             ackReceivedPorts,
@@ -2497,13 +3635,46 @@ ipcMain.handle(
         APP_DATA_DIRS.deviceOutbox,
         `mcu_sent_${Date.now()}.json`,
       );
+      const sentRowsByPort = transmissionResults.map((entry) => ({
+        portPath: entry.portPath,
+        rowId: entry.rowId,
+        success: entry.transferResult.success,
+      }));
       fs.writeFileSync(
         auditFilePath,
         JSON.stringify(
           {
-            ...payload,
+            protocolVersion: 1,
+            createdAt: new Date().toISOString(),
+            mode: normalizedMode,
+            transport: activeTransport,
+            protocolMode,
+            connection: getMcuStatus(),
+            deviceConfig: {
+              ...normalizedDeviceConfig,
+              protocolMode,
+              transport: activeTransport,
+              wifi: normalizedWifiConfig,
+              requireSerialAck,
+            },
+            protocol,
+            scenario: scenarioData,
+            compiled: {
+              frameMs: compiledScenario.frameMs,
+              fps: compiledScenario.fps,
+              rows: compiledScenario.rows.map((row) => ({
+                rowId: row.rowId,
+                costumePath: row.costumePath,
+                totalDurationMs: row.totalDurationMs,
+                totalFrames: row.frames.length,
+                channelLedCounts: row.channelLedCounts,
+              })),
+              warnings: compilationWarnings,
+            },
             transmission: {
               transport: activeTransport,
+              protocolMode,
+              sentRowsByPort,
               sentPorts,
               failedPorts,
             },
@@ -2524,10 +3695,18 @@ ipcMain.handle(
       mcuRuntimeMetrics.sendSuccess += 1;
       mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
       writeMcuLog('mcu.send.success', {
-        mode: payload.mode,
+        mode: normalizedMode,
         transport: activeTransport,
+        protocolMode,
         requireSerialAck,
-        payloadBytes: Buffer.byteLength(payloadText, 'utf8'),
+        frameMs: compiledScenario.frameMs,
+        fps: compiledScenario.fps,
+        compiledRows: compiledScenario.rows.map((row) => ({
+          rowId: row.rowId,
+          totalFrames: row.frames.length,
+          totalDurationMs: row.totalDurationMs,
+        })),
+        warnings: compilationWarnings,
         sentPorts: sentPorts.map((sentPort) => ({
           portPath: sentPort.portPath,
           bytesWritten: sentPort.bytesWritten,
@@ -2554,6 +3733,18 @@ ipcMain.handle(
         connectionType:
           activeTransport === MCU_TRANSPORT_WIFI ? 'wifi-http' : 'usb-serial',
       });
+      const serialNoResponseWarning =
+        activeTransport === MCU_TRANSPORT_SERIAL &&
+        responsesReceived.length === 0
+          ? 'Данные записаны в COM-порт, но ответ от прошивки не получен. Проверьте поддержку протокола приложения в прошивке и питание устройства.'
+          : '';
+      const compileWarningsPreview =
+        compilationWarnings.length > 0
+          ? `Предупреждения компиляции:\n${compilationWarnings.slice(0, 5).join('\n')}`
+          : '';
+      const combinedWarning = [serialNoResponseWarning, compileWarningsPreview]
+        .filter((warning) => isValidPath(warning))
+        .join('\n');
 
       return {
         success: true,
@@ -2565,11 +3756,18 @@ ipcMain.handle(
           .join('\n'),
         sentPorts: sentPorts.map((sentPort) => sentPort.portPath),
         failedPorts,
+        ackReceivedPorts,
+        ackMissingPorts,
+        responsePorts: responsesReceived.map((entry) => entry.portPath),
+        warning: combinedWarning,
+        warnings: compilationWarnings,
         auditFilePath,
         transport: activeTransport,
+        protocolMode,
         rows: scenarioData.length,
         deviceConfig: {
           ...normalizedDeviceConfig,
+          protocolMode,
           transport: activeTransport,
           wifi: normalizedWifiConfig,
         },
@@ -2593,6 +3791,235 @@ ipcMain.handle(
     }
   },
 );
+
+ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
+  const requestedTransport = normalizeMcuTransportMode(
+    deviceConfig?.transport || mcuConnectionState.transport,
+  );
+  const activeTransport = mcuConnectionState.connected
+    ? normalizeMcuTransportMode(mcuConnectionState.transport)
+    : requestedTransport;
+  const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
+  const normalizedDeviceConfig = normalizeMcuDeviceConfig(deviceConfig);
+  const protocolMode = normalizeMcuProtocolMode(
+    deviceConfig?.protocolMode || normalizedDeviceConfig.protocolMode,
+  );
+  const testColorHex = normalizeHexColorToken(
+    color,
+    normalizedDeviceConfig.testLedColor,
+  );
+
+  writeMcuLog('mcu.test-led.request', {
+    transport: activeTransport,
+    protocolMode,
+    color: testColorHex,
+  });
+
+  if (!mcuConnectionState.connected) {
+    return {
+      success: false,
+      error: 'МК не подключен',
+    };
+  }
+
+  const compiledRow = buildTestLedFrameRow({
+    colorHex: testColorHex,
+    frameMs: LED_FRAME_MS,
+  });
+
+  let transmissionResults: {
+    portPath: string;
+    transferResult: McuTransferResult;
+    payloadBytesEstimate: number;
+  }[] = [];
+
+  if (activeTransport === MCU_TRANSPORT_WIFI) {
+    const targetWifiNodes =
+      mcuConnectionState.wifiTargets.length > 0
+        ? mcuConnectionState.wifiTargets
+        : buildWifiTargets(normalizedWifiConfig);
+    if (!targetWifiNodes.length) {
+      return {
+        success: false,
+        error: 'Нет активных Wi-Fi узлов',
+      };
+    }
+
+    transmissionResults = await Promise.all(
+      targetWifiNodes.map(async (targetNode) => {
+        const payload = {
+          protocolVersion: 1,
+          protocolMode,
+          type: 'test-led',
+          frameMs: compiledRow.frameMs,
+          channelLedCounts: compiledRow.channelLedCounts,
+          frame: compiledRow.frames[0],
+          color: testColorHex,
+        };
+        const payloadText = JSON.stringify(payload);
+        const transferResult = await transmitPayloadToWifiTarget({
+          target: targetNode,
+          payloadText,
+        });
+        return {
+          portPath: targetNode.id,
+          transferResult,
+          payloadBytesEstimate: Buffer.byteLength(payloadText, 'utf8'),
+        };
+      }),
+    );
+  } else {
+    const targetPorts = Array.from(
+      new Set(
+        mcuConnectionState.connectedPorts.length > 0
+          ? mcuConnectionState.connectedPorts
+          : [mcuConnectionState.portPath].filter((portPath) =>
+              isValidPath(portPath),
+            ),
+      ),
+    );
+    if (!targetPorts.length) {
+      return {
+        success: false,
+        error: 'Нет активных COM-портов',
+      };
+    }
+
+    transmissionResults = await Promise.all(
+      targetPorts.map(async (targetPortPath) => {
+        if (protocolMode === MCU_PROTOCOL_JSON_FRAMES) {
+          const payload = {
+            protocolVersion: 1,
+            protocolMode,
+            type: 'test-led',
+            frameMs: compiledRow.frameMs,
+            channelLedCounts: compiledRow.channelLedCounts,
+            frame: compiledRow.frames[0],
+            color: testColorHex,
+          };
+          const payloadText = JSON.stringify(payload);
+          const transferResult = await transmitPayloadToSerialWindows({
+            portPath: targetPortPath,
+            baudRate: mcuConnectionState.baudRate,
+            payloadText,
+          });
+          return {
+            portPath: targetPortPath,
+            transferResult,
+            payloadBytesEstimate: Buffer.byteLength(payloadText, 'utf8'),
+          };
+        }
+
+        const lines = buildFrameStreamLinesByProtocol({
+          protocolMode,
+          compiledRow,
+          mode: 'test',
+        });
+        const transferResult = await transmitLineStreamToSerialWindows({
+          portPath: targetPortPath,
+          baudRate: mcuConnectionState.baudRate,
+          lines,
+          interLineDelayMs: 0,
+        });
+        return {
+          portPath: targetPortPath,
+          transferResult,
+          payloadBytesEstimate: Buffer.byteLength(lines.join('\n'), 'utf8'),
+        };
+      }),
+    );
+  }
+
+  const sentPorts = transmissionResults
+    .filter((entry) => entry.transferResult.success)
+    .map((entry) => ({
+      portPath: entry.portPath,
+      bytesWritten:
+        entry.transferResult.bytesWritten || entry.payloadBytesEstimate,
+      response: entry.transferResult.response || '',
+    }));
+  const failedPorts = transmissionResults
+    .filter((entry) => !entry.transferResult.success)
+    .map((entry) => ({
+      portPath: entry.portPath,
+      error: entry.transferResult.error || 'Не удалось отправить тест LED',
+    }));
+
+  if (!sentPorts.length) {
+    const errorMessage =
+      failedPorts[0]?.error || 'Не удалось отправить тест LED ни на одну плату';
+    markMcuError(errorMessage);
+    writeMcuLog(
+      'mcu.test-led.failed',
+      {
+        transport: activeTransport,
+        protocolMode,
+        color: testColorHex,
+        failedPorts,
+      },
+      'error',
+    );
+    return {
+      success: false,
+      error: errorMessage,
+      failedPorts,
+    };
+  }
+
+  const auditFilePath = pathlib.join(
+    APP_DATA_DIRS.deviceOutbox,
+    `mcu_test_led_${Date.now()}.json`,
+  );
+  fs.writeFileSync(
+    auditFilePath,
+    JSON.stringify(
+      {
+        protocolVersion: 1,
+        type: 'test-led',
+        createdAt: new Date().toISOString(),
+        transport: activeTransport,
+        protocolMode,
+        color: testColorHex,
+        frameMs: compiledRow.frameMs,
+        channelLedCounts: compiledRow.channelLedCounts,
+        sentPorts,
+        failedPorts,
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  writeMcuLog('mcu.test-led.success', {
+    transport: activeTransport,
+    protocolMode,
+    color: testColorHex,
+    sentPorts: sentPorts.map((entry) => entry.portPath),
+    failedPorts,
+    auditFilePath,
+  });
+
+  return {
+    success: true,
+    transport: activeTransport,
+    protocolMode,
+    color: `#${testColorHex}`,
+    sentPorts: sentPorts.map((entry) => entry.portPath),
+    failedPorts,
+    portPath: sentPorts[0].portPath,
+    sentBytes: sentPorts.reduce(
+      (sumBytes, sentPort) => sumBytes + sentPort.bytesWritten,
+      0,
+    ),
+    deviceResponse: sentPorts
+      .map((sentPort) => sentPort.response)
+      .filter((responseText) => isValidPath(responseText))
+      .join('\n'),
+    auditFilePath,
+    status: getMcuStatus(),
+  };
+});
 
 ipcMain.handle('dialog:open-file', async (event, options) => {
   const result = await dialog.showOpenDialog({

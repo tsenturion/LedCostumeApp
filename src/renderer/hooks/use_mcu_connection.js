@@ -42,6 +42,7 @@ function useMcuConnection() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isTestingLink, setIsTestingLink] = useState(false);
+  const [isTestingLed, setIsTestingLed] = useState(false);
 
   const isConnected = useMemo(
     () => Boolean(status.connected),
@@ -219,6 +220,22 @@ function useMcuConnection() {
     [selectedPort, status.portPath, status.transport],
   );
 
+  const testLed = useCallback(async ({ color, deviceConfig } = {}) => {
+    if (typeof window.electron.mcuTestLed !== 'function') {
+      return { success: false, error: 'MCU API unavailable' };
+    }
+
+    setIsTestingLed(true);
+    try {
+      return await window.electron.mcuTestLed({
+        color,
+        deviceConfig,
+      });
+    } finally {
+      setIsTestingLed(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshStatus();
     refreshPorts();
@@ -234,12 +251,14 @@ function useMcuConnection() {
     isConnecting,
     isSending,
     isTestingLink,
+    isTestingLed,
     refreshStatus,
     refreshPorts,
     connect,
     disconnect,
     sendScenario,
     testLink,
+    testLed,
   };
 }
 

@@ -406,6 +406,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
         mode,
         deviceConfig: {
           transport: settingsApi.settings.mcu.transport,
+          protocolMode: settingsApi.settings.mcu.protocolMode,
           boardProfile: settingsApi.settings.mcu.boardProfile,
           baudRate: settingsApi.settings.mcu.baudRate,
           ledPinMap: settingsApi.settings.mcu.ledPinMap,
@@ -427,25 +428,34 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
         return;
       }
 
+      const hasSendWarning = hasPath(result?.warning);
+      const baseSuccessDescription =
+        (Array.isArray(result.sentPorts) && result.sentPorts.length > 1
+          ? `Плат получило данные: ${result.sentPorts.length}`
+          : '') ||
+        result.portPath ||
+        result.auditFilePath ||
+        `${result.sentBytes || 0} байт`;
+      let successTitle = 'Сценарий отправлен на костюмы';
+      if (hasSendWarning) {
+        successTitle = 'Данные отправлены, но МК не ответил';
+      } else if (mode === 'play') {
+        successTitle = 'Сценарий отправлен для воспроизведения';
+      }
+
       toast({
-        title:
-          mode === 'play'
-            ? 'Сценарий отправлен для воспроизведения'
-            : 'Сценарий отправлен на костюмы',
-        description:
-          (Array.isArray(result.sentPorts) && result.sentPorts.length > 1
-            ? `Плат получило данные: ${result.sentPorts.length}`
-            : '') ||
-          result.portPath ||
-          result.auditFilePath ||
-          `${result.sentBytes || 0} байт`,
-        status: 'success',
-        duration: 2200,
+        title: successTitle,
+        description: hasSendWarning
+          ? `${String(result.warning)}\n${baseSuccessDescription}`
+          : baseSuccessDescription,
+        status: hasSendWarning ? 'warning' : 'success',
+        duration: hasSendWarning ? 3800 : 2200,
       });
     },
     [
       mcu,
       settingsApi.settings.mcu.transport,
+      settingsApi.settings.mcu.protocolMode,
       scenarioFile.data,
       settingsApi.settings.mcu.allowD0,
       settingsApi.settings.mcu.baudRate,
@@ -722,6 +732,8 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
               mcu={mcu}
               transportMode={settingsApi.settings.mcu.transport}
               onChangeTransportMode={settingsApi.setMcuTransport}
+              protocolMode={settingsApi.settings.mcu.protocolMode}
+              onChangeProtocolMode={settingsApi.setMcuProtocolMode}
               baudRate={settingsApi.settings.mcu.baudRate}
               onChangeBaudRate={settingsApi.setMcuBaudRate}
               boardProfile={settingsApi.settings.mcu.boardProfile}
@@ -738,6 +750,8 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
               onChangeWifiConnectPath={settingsApi.setMcuWifiConnectPath}
               onChangeWifiSendPath={settingsApi.setMcuWifiSendPath}
               onChangeWifiTimeoutMs={settingsApi.setMcuWifiTimeoutMs}
+              testLedColor={settingsApi.settings.mcu.testLedColor}
+              onChangeTestLedColor={settingsApi.setMcuTestLedColor}
               compact
             />
           </Stack>

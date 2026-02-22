@@ -46,6 +46,8 @@ const electronHandler = {
     transport?: string;
     wifi?: any;
   }) => ipcRenderer.invoke('mcu:test-link', payload || {}),
+  mcuTestLed: (payload?: { color?: string; deviceConfig?: any }) =>
+    ipcRenderer.invoke('mcu:test-led', payload || {}),
   mcuSendScenario: (scenarioData: any[], mode?: string, deviceConfig?: any) =>
     ipcRenderer.invoke('mcu:send-scenario', {
       scenarioData,

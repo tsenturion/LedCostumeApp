@@ -32,6 +32,8 @@ function McuConnectionPanel({
   onChangeLedPin,
   transportMode = 'serial-powershell',
   onChangeTransportMode,
+  protocolMode = 'json-frames-v1',
+  onChangeProtocolMode,
   wifiSettings = null,
   onChangeWifiTargets,
   onChangeWifiProtocol,
@@ -39,6 +41,8 @@ function McuConnectionPanel({
   onChangeWifiConnectPath,
   onChangeWifiSendPath,
   onChangeWifiTimeoutMs,
+  testLedColor = '#FF5500',
+  onChangeTestLedColor,
   title = '',
   compact = false,
 }) {
@@ -262,18 +266,83 @@ function McuConnectionPanel({
     }
 
     toast({
-      title: 'Связь с МК подтверждена',
+      title: isWifiTransport ? 'Сетевой узел доступен' : 'COM-порт доступен',
       description: isWifiTransport
-        ? String(result?.target || result?.transport || 'Wi-Fi')
-        : `${selectedOrConnectedPort} (${result?.transport || 'serial'})`,
+        ? `${String(result?.target || result?.transport || 'Wi-Fi')}. Проверена доступность узла.`
+        : `${selectedOrConnectedPort} (${result?.transport || 'serial'}). Проверена доступность порта.`,
       status: 'success',
-      duration: 1600,
+      duration: 2200,
     });
   }, [
     baudRate,
     isWifiTransport,
     mcu,
     selectedOrConnectedPort,
+    toast,
+    transportMode,
+    wifiSettings,
+  ]);
+
+  const handleTestLed = useCallback(async () => {
+    if (!mcu?.testLed) {
+      toast({
+        title: 'MCU API недоступен',
+        status: 'error',
+        duration: 2000,
+      });
+      return;
+    }
+
+    if (!mcu.isConnected) {
+      toast({
+        title: 'МК не подключен',
+        description: 'Сначала подключите порт или Wi-Fi узел',
+        status: 'warning',
+        duration: 2200,
+      });
+      return;
+    }
+
+    const result = await mcu.testLed({
+      color: testLedColor,
+      deviceConfig: {
+        transport: transportMode,
+        protocolMode,
+        baudRate,
+        boardProfile,
+        ledPinMap,
+        allowD0,
+        wifi: wifiSettings,
+      },
+    });
+
+    if (!result?.success) {
+      toast({
+        title: 'Тест LED не выполнен',
+        description: String(result?.error || 'Неизвестная ошибка'),
+        status: 'error',
+        duration: 2800,
+      });
+      return;
+    }
+
+    toast({
+      title: 'Тест LED отправлен',
+      description:
+        Array.isArray(result.sentPorts) && result.sentPorts.length > 0
+          ? `Порты: ${result.sentPorts.join(', ')}`
+          : result.portPath || 'Команда отправлена',
+      status: 'success',
+      duration: 2000,
+    });
+  }, [
+    allowD0,
+    baudRate,
+    boardProfile,
+    ledPinMap,
+    mcu,
+    protocolMode,
+    testLedColor,
     toast,
     transportMode,
     wifiSettings,
@@ -305,6 +374,19 @@ function McuConnectionPanel({
           >
             <option value="serial-powershell">USB Serial (COM)</option>
             <option value="wifi-http">Wi-Fi (HTTP)</option>
+          </Select>
+        </FormControl>
+      ) : null}
+
+      {typeof onChangeProtocolMode === 'function' ? (
+        <FormControl maxW="360px">
+          <FormLabel>Протокол передачи</FormLabel>
+          <Select
+            value={protocolMode}
+            onChange={(event) => onChangeProtocolMode(event.target.value)}
+          >
+            <option value="json-frames-v1">JSON-кадры (прошивка JSON)</option>
+            <option value="rgb-frames-v1">RAW RGB-кадры (прошивка RGB)</option>
           </Select>
         </FormControl>
       ) : null}
@@ -511,6 +593,29 @@ function McuConnectionPanel({
             : 'МК не подключен'}
         </Text>
       </HStack>
+
+      {typeof onChangeTestLedColor === 'function' ? (
+        <HStack spacing={2} alignItems="flex-end" flexWrap="wrap">
+          <FormControl maxW="200px">
+            <FormLabel fontSize="xs" mb={1}>
+              Цвет теста LED
+            </FormLabel>
+            <Input
+              type="color"
+              value={String(testLedColor || '#FF5500')}
+              onChange={(event) => onChangeTestLedColor(event.target.value)}
+            />
+          </FormControl>
+          <Button
+            variant="outline"
+            isDisabled={!mcu.isConnected}
+            isLoading={Boolean(mcu.isTestingLed)}
+            onClick={handleTestLed}
+          >
+            Тест LED
+          </Button>
+        </HStack>
+      ) : null}
     </Stack>
   );
 
