@@ -66,6 +66,9 @@ const LED_FPS = 5;
 const WEMOS_BOARD_PROFILE = 'wemos-d1-mini-esp8266';
 const MCU_PROTOCOL_JSON_FRAMES = 'json-frames-v1';
 const MCU_PROTOCOL_RAW_RGB = 'rgb-frames-v1';
+const MCU_USB_DISPATCH_SEQUENTIAL = 'sequential';
+const MCU_USB_DISPATCH_PARALLEL = 'parallel';
+const DEFAULT_MCU_USB_DISPATCH_MODE = MCU_USB_DISPATCH_SEQUENTIAL;
 const WEMOS_PIN_OPTIONS = new Set([
   'D0',
   'D1',
@@ -140,6 +143,9 @@ type McuTransferResult = {
 type McuProtocolMode =
   | typeof MCU_PROTOCOL_JSON_FRAMES
   | typeof MCU_PROTOCOL_RAW_RGB;
+type McuUsbDispatchMode =
+  | typeof MCU_USB_DISPATCH_SEQUENTIAL
+  | typeof MCU_USB_DISPATCH_PARALLEL;
 
 const mcuConnectionState = {
   connected: false,
@@ -157,6 +163,7 @@ const mcuConnectionState = {
     timeoutMs: DEFAULT_WIFI_TIMEOUT_MS,
   },
   baudRate: DEFAULT_MCU_BAUD_RATE,
+  usbDispatchMode: DEFAULT_MCU_USB_DISPATCH_MODE as McuUsbDispatchMode,
   connectedAt: null as string | null,
 };
 const mcuRuntimeMetrics = {
@@ -210,6 +217,20 @@ const normalizeMcuProtocolMode = (
   }
 
   return MCU_PROTOCOL_JSON_FRAMES;
+};
+
+const normalizeMcuUsbDispatchMode = (
+  rawDispatchMode: unknown,
+): McuUsbDispatchMode => {
+  const normalized = String(rawDispatchMode || '')
+    .trim()
+    .toLowerCase();
+
+  if (normalized === MCU_USB_DISPATCH_PARALLEL) {
+    return MCU_USB_DISPATCH_PARALLEL;
+  }
+
+  return MCU_USB_DISPATCH_SEQUENTIAL;
 };
 
 const normalizeWifiProtocol = (rawProtocol: unknown): McuWifiProtocol => {
@@ -375,6 +396,7 @@ const getMcuStatusSnapshot = () => ({
   connectedPorts: mcuConnectionState.connectedPorts,
   connectedTargets: mcuConnectionState.connectedTargets,
   baudRate: mcuConnectionState.baudRate,
+  usbDispatchMode: mcuConnectionState.usbDispatchMode,
   wifi: {
     ...mcuConnectionState.wifi,
     targets: mcuConnectionState.wifi.targets,
@@ -506,6 +528,43 @@ const resolveBaudRate = (rawBaudRate: unknown) => {
   }
 
   return DEFAULT_MCU_BAUD_RATE;
+};
+
+const sleepMs = (timeoutMs: number) => {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, Math.max(0, timeoutMs));
+  });
+};
+
+const mapSequential = async <TInput, TResult>(
+  items: TInput[],
+  mapper: (item: TInput, index: number) => Promise<TResult>,
+) => {
+  return items.reduce<Promise<TResult[]>>(
+    (chainPromise, item, index) => {
+      return chainPromise.then(async (collectedResults) => {
+        const nextResult = await mapper(item, index);
+        return [...collectedResults, nextResult];
+      });
+    },
+    Promise.resolve([] as TResult[]),
+  );
+};
+
+const mapByUsbDispatchMode = async <TInput, TResult>({
+  items,
+  dispatchMode,
+  mapper,
+}: {
+  items: TInput[];
+  dispatchMode: McuUsbDispatchMode;
+  mapper: (item: TInput, index: number) => Promise<TResult>;
+}) => {
+  if (dispatchMode === MCU_USB_DISPATCH_PARALLEL) {
+    return Promise.all(items.map((item, index) => mapper(item, index)));
+  }
+
+  return mapSequential(items, mapper);
 };
 
 const normalizePowerShellOutputEncoding = (script: string) => {
@@ -1450,6 +1509,7 @@ const normalizeMcuDeviceConfig = (rawConfig: any) => {
     boardProfile:
       String(rawConfig?.boardProfile || '').trim() || WEMOS_BOARD_PROFILE,
     protocolMode: normalizeMcuProtocolMode(rawConfig?.protocolMode),
+    usbDispatchMode: normalizeMcuUsbDispatchMode(rawConfig?.usbDispatchMode),
     baudRate: resolveBaudRate(rawConfig?.baudRate),
     allowD0,
     testLedColor: normalizeHexColorToken(rawConfig?.testLedColor, 'FF5500'),
@@ -2913,6 +2973,9 @@ ipcMain.handle('mcu:connect', async (event, payload) => {
   const normalizedPortPath = isValidPath(normalizedPayload.portPath)
     ? String(normalizedPayload.portPath).trim()
     : '';
+  const usbDispatchMode = normalizeMcuUsbDispatchMode(
+    normalizedPayload.usbDispatchMode || mcuConnectionState.usbDispatchMode,
+  );
   const wifiConfig = normalizeWifiConfig(normalizedPayload.wifi);
 
   mcuRuntimeMetrics.connectionAttempts += 1;
@@ -2921,6 +2984,7 @@ ipcMain.handle('mcu:connect', async (event, payload) => {
     transport,
     portPath: normalizedPortPath,
     baudRate: normalizedBaudRate,
+    usbDispatchMode,
     wifiConfig: {
       ...wifiConfig,
       targets: wifiConfig.targets,
@@ -2930,6 +2994,7 @@ ipcMain.handle('mcu:connect', async (event, payload) => {
   mcuConnectionState.transport = transport;
   mcuConnectionState.wifi = wifiConfig;
   mcuConnectionState.baudRate = normalizedBaudRate;
+  mcuConnectionState.usbDispatchMode = usbDispatchMode;
   mcuConnectionState.connected = false;
   mcuConnectionState.portPath = '';
   mcuConnectionState.connectedPorts = [];
@@ -3015,6 +3080,7 @@ ipcMain.handle('mcu:connect', async (event, payload) => {
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
     writeMcuLog('mcu.connect.success', {
       transport,
+      usbDispatchMode,
       connectedTargets: mcuConnectionState.connectedTargets,
       failedTargets,
       physicalConnection: 'wifi',
@@ -3078,18 +3144,26 @@ ipcMain.handle('mcu:connect', async (event, payload) => {
     };
   }
 
-  const probeResults = await Promise.all(
-    targetPorts.map(async (targetPortPath) => {
+  const probeResults = await mapByUsbDispatchMode({
+    items: targetPorts,
+    dispatchMode: usbDispatchMode,
+    mapper: async (targetPortPath, portIndex) => {
       const probeResult = await probeSerialPortWindows(
         targetPortPath,
         normalizedBaudRate,
       );
+      if (
+        usbDispatchMode === MCU_USB_DISPATCH_SEQUENTIAL &&
+        portIndex < targetPorts.length - 1
+      ) {
+        await sleepMs(70);
+      }
       return {
         portPath: targetPortPath,
         probeResult,
       };
-    }),
-  );
+    },
+  });
   const successfulPorts = probeResults
     .filter((probeEntry) => probeEntry.probeResult.success)
     .map((probeEntry) => probeEntry.portPath);
@@ -3144,6 +3218,7 @@ ipcMain.handle('mcu:connect', async (event, payload) => {
   writeMcuLog('mcu.connect.success', {
     requested: normalizedPortPath,
     transport,
+    usbDispatchMode,
     baudRate: normalizedBaudRate,
     connectedPorts: successfulPorts,
     failedPorts,
@@ -3275,9 +3350,13 @@ ipcMain.handle(
     const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
     const requireSerialAck = Boolean(deviceConfig?.requireSerialAck ?? false);
     const normalizedDeviceConfig = normalizeMcuDeviceConfig(deviceConfig);
+    const usbDispatchMode = normalizeMcuUsbDispatchMode(
+      deviceConfig?.usbDispatchMode || mcuConnectionState.usbDispatchMode,
+    );
     const protocolMode = normalizeMcuProtocolMode(
       deviceConfig?.protocolMode || normalizedDeviceConfig.protocolMode,
     );
+    mcuConnectionState.usbDispatchMode = usbDispatchMode;
 
     mcuRuntimeMetrics.sendAttempts += 1;
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
@@ -3285,6 +3364,7 @@ ipcMain.handle(
       mode: normalizedMode,
       transport: activeTransport,
       protocolMode,
+      usbDispatchMode,
       rows: Array.isArray(scenarioData) ? scenarioData.length : -1,
       connectedPorts: mcuConnectionState.connectedPorts,
       connectedTargets: mcuConnectionState.connectedTargets,
@@ -3464,8 +3544,10 @@ ipcMain.handle(
 
         const interLineDelayMs =
           normalizedMode === 'play' ? compiledScenario.frameMs : 0;
-        transmissionResults = await Promise.all(
-          targetPorts.map(async (targetPortPath, targetIndex) => {
+        transmissionResults = await mapByUsbDispatchMode({
+          items: targetPorts,
+          dispatchMode: usbDispatchMode,
+          mapper: async (targetPortPath, targetIndex) => {
             const targetRow = pickCompiledRowForTarget({
               rows: compiledScenario.rows,
               targetIndex,
@@ -3482,6 +3564,7 @@ ipcMain.handle(
                 },
               };
             }
+
             const lines = buildFrameStreamLinesByProtocol({
               protocolMode,
               compiledRow: targetRow,
@@ -3497,6 +3580,12 @@ ipcMain.handle(
               lines.join('\n'),
               'utf8',
             );
+            if (
+              usbDispatchMode === MCU_USB_DISPATCH_SEQUENTIAL &&
+              targetIndex < targetPorts.length - 1
+            ) {
+              await sleepMs(60);
+            }
 
             return {
               portPath: targetPortPath,
@@ -3504,8 +3593,8 @@ ipcMain.handle(
               payloadBytesEstimate,
               transferResult,
             };
-          }),
-        );
+          },
+        });
       }
 
       const sentPorts: {
@@ -3596,6 +3685,7 @@ ipcMain.handle(
             mode: normalizedMode,
             transport: activeTransport,
             protocolMode,
+            usbDispatchMode,
             requireSerialAck,
             sentPorts: sentPorts.map((sentPort) => sentPort.portPath),
             ackReceivedPorts,
@@ -3674,6 +3764,7 @@ ipcMain.handle(
             transmission: {
               transport: activeTransport,
               protocolMode,
+              usbDispatchMode,
               sentRowsByPort,
               sentPorts,
               failedPorts,
@@ -3698,6 +3789,7 @@ ipcMain.handle(
         mode: normalizedMode,
         transport: activeTransport,
         protocolMode,
+        usbDispatchMode,
         requireSerialAck,
         frameMs: compiledScenario.frameMs,
         fps: compiledScenario.fps,
@@ -3764,6 +3856,7 @@ ipcMain.handle(
         auditFilePath,
         transport: activeTransport,
         protocolMode,
+        usbDispatchMode,
         rows: scenarioData.length,
         deviceConfig: {
           ...normalizedDeviceConfig,
@@ -3801,9 +3894,13 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     : requestedTransport;
   const normalizedWifiConfig = normalizeWifiConfig(deviceConfig?.wifi);
   const normalizedDeviceConfig = normalizeMcuDeviceConfig(deviceConfig);
+  const usbDispatchMode = normalizeMcuUsbDispatchMode(
+    deviceConfig?.usbDispatchMode || mcuConnectionState.usbDispatchMode,
+  );
   const protocolMode = normalizeMcuProtocolMode(
     deviceConfig?.protocolMode || normalizedDeviceConfig.protocolMode,
   );
+  mcuConnectionState.usbDispatchMode = usbDispatchMode;
   const testColorHex = normalizeHexColorToken(
     color,
     normalizedDeviceConfig.testLedColor,
@@ -3812,6 +3909,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
   writeMcuLog('mcu.test-led.request', {
     transport: activeTransport,
     protocolMode,
+    usbDispatchMode,
     color: testColorHex,
   });
 
@@ -3885,8 +3983,10 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
       };
     }
 
-    transmissionResults = await Promise.all(
-      targetPorts.map(async (targetPortPath) => {
+    transmissionResults = await mapByUsbDispatchMode({
+      items: targetPorts,
+      dispatchMode: usbDispatchMode,
+      mapper: async (targetPortPath, targetIndex) => {
         if (protocolMode === MCU_PROTOCOL_JSON_FRAMES) {
           const payload = {
             protocolVersion: 1,
@@ -3903,6 +4003,12 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
             baudRate: mcuConnectionState.baudRate,
             payloadText,
           });
+          if (
+            usbDispatchMode === MCU_USB_DISPATCH_SEQUENTIAL &&
+            targetIndex < targetPorts.length - 1
+          ) {
+            await sleepMs(60);
+          }
           return {
             portPath: targetPortPath,
             transferResult,
@@ -3921,13 +4027,19 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
           lines,
           interLineDelayMs: 0,
         });
+        if (
+          usbDispatchMode === MCU_USB_DISPATCH_SEQUENTIAL &&
+          targetIndex < targetPorts.length - 1
+        ) {
+          await sleepMs(60);
+        }
         return {
           portPath: targetPortPath,
           transferResult,
           payloadBytesEstimate: Buffer.byteLength(lines.join('\n'), 'utf8'),
         };
-      }),
-    );
+      },
+    });
   }
 
   const sentPorts = transmissionResults
@@ -3954,6 +4066,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
       {
         transport: activeTransport,
         protocolMode,
+        usbDispatchMode,
         color: testColorHex,
         failedPorts,
       },
@@ -3979,6 +4092,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
         createdAt: new Date().toISOString(),
         transport: activeTransport,
         protocolMode,
+        usbDispatchMode,
         color: testColorHex,
         frameMs: compiledRow.frameMs,
         channelLedCounts: compiledRow.channelLedCounts,
@@ -3994,6 +4108,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
   writeMcuLog('mcu.test-led.success', {
     transport: activeTransport,
     protocolMode,
+    usbDispatchMode,
     color: testColorHex,
     sentPorts: sentPorts.map((entry) => entry.portPath),
     failedPorts,
@@ -4004,6 +4119,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     success: true,
     transport: activeTransport,
     protocolMode,
+    usbDispatchMode,
     color: `#${testColorHex}`,
     sentPorts: sentPorts.map((entry) => entry.portPath),
     failedPorts,

@@ -34,6 +34,8 @@ function McuConnectionPanel({
   onChangeTransportMode,
   protocolMode = 'json-frames-v1',
   onChangeProtocolMode,
+  usbDispatchMode = 'sequential',
+  onChangeUsbDispatchMode,
   wifiSettings = null,
   onChangeWifiTargets,
   onChangeWifiProtocol,
@@ -128,6 +130,7 @@ function McuConnectionPanel({
       baudRate,
       transport: transportMode,
       wifi: wifiSettings,
+      usbDispatchMode,
     });
     if (!result?.success) {
       toast({
@@ -165,6 +168,7 @@ function McuConnectionPanel({
     selectedOrConnectedPort,
     toast,
     transportMode,
+    usbDispatchMode,
     wifiSettings,
   ]);
 
@@ -172,6 +176,8 @@ function McuConnectionPanel({
     const result = await mcu.connect({
       portPath: '__USB_ALL__',
       baudRate,
+      transport: transportMode,
+      usbDispatchMode,
     });
     if (!result?.success) {
       toast({
@@ -198,7 +204,7 @@ function McuConnectionPanel({
       status: 'success',
       duration: 1800,
     });
-  }, [baudRate, mcu, toast]);
+  }, [baudRate, mcu, toast, transportMode, usbDispatchMode]);
 
   const handleDisconnect = useCallback(async () => {
     const result = await mcu.disconnect();
@@ -254,6 +260,7 @@ function McuConnectionPanel({
       baudRate,
       transport: transportMode,
       wifi: wifiSettings,
+      usbDispatchMode,
     });
     if (!result?.success) {
       toast({
@@ -280,6 +287,7 @@ function McuConnectionPanel({
     selectedOrConnectedPort,
     toast,
     transportMode,
+    usbDispatchMode,
     wifiSettings,
   ]);
 
@@ -308,6 +316,7 @@ function McuConnectionPanel({
       deviceConfig: {
         transport: transportMode,
         protocolMode,
+        usbDispatchMode,
         baudRate,
         boardProfile,
         ledPinMap,
@@ -342,6 +351,7 @@ function McuConnectionPanel({
     ledPinMap,
     mcu,
     protocolMode,
+    usbDispatchMode,
     testLedColor,
     toast,
     transportMode,
@@ -387,6 +397,19 @@ function McuConnectionPanel({
           >
             <option value="json-frames-v1">JSON-кадры (прошивка JSON)</option>
             <option value="rgb-frames-v1">RAW RGB-кадры (прошивка RGB)</option>
+          </Select>
+        </FormControl>
+      ) : null}
+
+      {!isWifiTransport && typeof onChangeUsbDispatchMode === 'function' ? (
+        <FormControl maxW="360px">
+          <FormLabel>Режим USB-операций</FormLabel>
+          <Select
+            value={usbDispatchMode}
+            onChange={(event) => onChangeUsbDispatchMode(event.target.value)}
+          >
+            <option value="sequential">Последовательно (стабильнее)</option>
+            <option value="parallel">Параллельно (быстрее)</option>
           </Select>
         </FormControl>
       ) : null}

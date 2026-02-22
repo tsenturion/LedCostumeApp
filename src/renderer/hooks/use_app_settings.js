@@ -7,6 +7,8 @@ export const MCU_TRANSPORT_SERIAL = 'serial-powershell';
 export const MCU_TRANSPORT_WIFI = 'wifi-http';
 export const MCU_PROTOCOL_JSON_FRAMES = 'json-frames-v1';
 export const MCU_PROTOCOL_RAW_RGB = 'rgb-frames-v1';
+export const MCU_USB_DISPATCH_SEQUENTIAL = 'sequential';
+export const MCU_USB_DISPATCH_PARALLEL = 'parallel';
 
 export const WEMOS_LED_CHANNELS = Object.freeze([
   { id: 'channel1', label: 'Канал 1' },
@@ -40,6 +42,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   mcu: {
     transport: MCU_TRANSPORT_SERIAL,
     protocolMode: MCU_PROTOCOL_JSON_FRAMES,
+    usbDispatchMode: MCU_USB_DISPATCH_SEQUENTIAL,
     baudRate: 115200,
     boardProfile: WEMOS_BOARD_PROFILE,
     allowD0: false,
@@ -113,6 +116,18 @@ const normalizeProtocolMode = (rawProtocolMode) => {
   }
 
   return MCU_PROTOCOL_JSON_FRAMES;
+};
+
+const normalizeUsbDispatchMode = (rawDispatchMode) => {
+  const normalized = String(rawDispatchMode || '')
+    .trim()
+    .toLowerCase();
+
+  if (normalized === MCU_USB_DISPATCH_PARALLEL) {
+    return MCU_USB_DISPATCH_PARALLEL;
+  }
+
+  return MCU_USB_DISPATCH_SEQUENTIAL;
 };
 
 const normalizeHexColor = (rawColor, fallbackColor) => {
@@ -196,6 +211,9 @@ const mergeWithDefaults = (rawSettings) => ({
   mcu: {
     transport: normalizeTransport(rawSettings?.mcu?.transport),
     protocolMode: normalizeProtocolMode(rawSettings?.mcu?.protocolMode),
+    usbDispatchMode: normalizeUsbDispatchMode(
+      rawSettings?.mcu?.usbDispatchMode,
+    ),
     baudRate: coercePositiveInteger(
       rawSettings?.mcu?.baudRate,
       DEFAULT_SETTINGS.mcu.baudRate,
@@ -276,6 +294,16 @@ function useAppSettings() {
       mcu: {
         ...prev.mcu,
         protocolMode: normalizeProtocolMode(nextProtocolMode),
+      },
+    }));
+  }, []);
+
+  const setMcuUsbDispatchMode = useCallback((nextUsbDispatchMode) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        usbDispatchMode: normalizeUsbDispatchMode(nextUsbDispatchMode),
       },
     }));
   }, []);
@@ -437,6 +465,7 @@ function useAppSettings() {
       settings,
       setMcuTransport,
       setMcuProtocolMode,
+      setMcuUsbDispatchMode,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,
@@ -453,6 +482,7 @@ function useAppSettings() {
       settings,
       setMcuTransport,
       setMcuProtocolMode,
+      setMcuUsbDispatchMode,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,

@@ -25,6 +25,7 @@ const electronHandler = {
           portPath?: string;
           baudRate?: number;
           transport?: string;
+          usbDispatchMode?: string;
           wifi?: any;
         }
       | string,
@@ -44,6 +45,7 @@ const electronHandler = {
     portPath?: string;
     baudRate?: number;
     transport?: string;
+    usbDispatchMode?: string;
     wifi?: any;
   }) => ipcRenderer.invoke('mcu:test-link', payload || {}),
   mcuTestLed: (payload?: { color?: string; deviceConfig?: any }) =>

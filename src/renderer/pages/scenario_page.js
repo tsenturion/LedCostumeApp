@@ -74,6 +74,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
   );
   const isMcuConnected = Boolean(mcu?.isConnected);
   const isMcuSending = Boolean(mcu?.isSending);
+  const isMcuTestingLed = Boolean(mcu?.isTestingLed);
 
   const unsavedDialog = useUnsavedChangesDialog({
     isDirty: hasUnsavedScenario,
@@ -407,6 +408,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
         deviceConfig: {
           transport: settingsApi.settings.mcu.transport,
           protocolMode: settingsApi.settings.mcu.protocolMode,
+          usbDispatchMode: settingsApi.settings.mcu.usbDispatchMode,
           boardProfile: settingsApi.settings.mcu.boardProfile,
           baudRate: settingsApi.settings.mcu.baudRate,
           ledPinMap: settingsApi.settings.mcu.ledPinMap,
@@ -456,6 +458,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
       mcu,
       settingsApi.settings.mcu.transport,
       settingsApi.settings.mcu.protocolMode,
+      settingsApi.settings.mcu.usbDispatchMode,
       scenarioFile.data,
       settingsApi.settings.mcu.allowD0,
       settingsApi.settings.mcu.baudRate,
@@ -465,6 +468,64 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
       toast,
     ],
   );
+
+  const stopScenarioPlayback = useCallback(async () => {
+    reset();
+
+    if (!isMcuConnected || !mcu?.testLed) {
+      toast({
+        title: 'Воспроизведение остановлено',
+        description: 'Экран остановлен',
+        status: 'info',
+        duration: 1800,
+      });
+      return;
+    }
+
+    const result = await mcu.testLed({
+      color: '#000000',
+      deviceConfig: {
+        transport: settingsApi.settings.mcu.transport,
+        protocolMode: settingsApi.settings.mcu.protocolMode,
+        usbDispatchMode: settingsApi.settings.mcu.usbDispatchMode,
+        boardProfile: settingsApi.settings.mcu.boardProfile,
+        baudRate: settingsApi.settings.mcu.baudRate,
+        ledPinMap: settingsApi.settings.mcu.ledPinMap,
+        allowD0: settingsApi.settings.mcu.allowD0,
+        wifi: settingsApi.settings.mcu.wifi,
+      },
+    });
+
+    if (!result?.success) {
+      toast({
+        title: 'Экран остановлен, но выключение лент не подтверждено',
+        description: String(result?.error || 'Неизвестная ошибка'),
+        status: 'warning',
+        duration: 2800,
+      });
+      return;
+    }
+
+    toast({
+      title: 'Воспроизведение остановлено',
+      description: 'Ленты выключены',
+      status: 'success',
+      duration: 1800,
+    });
+  }, [
+    isMcuConnected,
+    mcu,
+    reset,
+    settingsApi.settings.mcu.allowD0,
+    settingsApi.settings.mcu.baudRate,
+    settingsApi.settings.mcu.boardProfile,
+    settingsApi.settings.mcu.ledPinMap,
+    settingsApi.settings.mcu.protocolMode,
+    settingsApi.settings.mcu.usbDispatchMode,
+    settingsApi.settings.mcu.transport,
+    settingsApi.settings.mcu.wifi,
+    toast,
+  ]);
 
   const noop = useCallback(() => {}, []);
 
@@ -734,6 +795,8 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
               onChangeTransportMode={settingsApi.setMcuTransport}
               protocolMode={settingsApi.settings.mcu.protocolMode}
               onChangeProtocolMode={settingsApi.setMcuProtocolMode}
+              usbDispatchMode={settingsApi.settings.mcu.usbDispatchMode}
+              onChangeUsbDispatchMode={settingsApi.setMcuUsbDispatchMode}
               baudRate={settingsApi.settings.mcu.baudRate}
               onChangeBaudRate={settingsApi.setMcuBaudRate}
               boardProfile={settingsApi.settings.mcu.boardProfile}
@@ -810,6 +873,17 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
                       onClick={toggle}
                     >
                       {isPlaying ? 'Пауза' : 'Продолжить'}
+                    </Button>
+                  </WrapItem>
+                  <WrapItem>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      isDisabled={!isPlaying && !isMcuConnected}
+                      isLoading={isMcuTestingLed}
+                      onClick={stopScenarioPlayback}
+                    >
+                      Стоп
                     </Button>
                   </WrapItem>
                   <WrapItem>

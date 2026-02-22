@@ -37,6 +37,8 @@ function SettingsPage({ settingsApi, mcu }) {
           onChangeTransportMode={settingsApi.setMcuTransport}
           protocolMode={settingsApi.settings.mcu.protocolMode}
           onChangeProtocolMode={settingsApi.setMcuProtocolMode}
+          usbDispatchMode={settingsApi.settings.mcu.usbDispatchMode}
+          onChangeUsbDispatchMode={settingsApi.setMcuUsbDispatchMode}
           baudRate={settingsApi.settings.mcu.baudRate}
           onChangeBaudRate={settingsApi.setMcuBaudRate}
           boardProfile={settingsApi.settings.mcu.boardProfile}

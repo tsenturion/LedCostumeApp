@@ -7,6 +7,7 @@ const EMPTY_STATUS = {
   connectedPorts: [],
   connectedTargets: [],
   baudRate: 115200,
+  usbDispatchMode: 'sequential',
   connectedAt: null,
   transport: 'serial-powershell',
   wifi: {
@@ -90,7 +91,7 @@ function useMcuConnection() {
   }, [selectedPort]);
 
   const connect = useCallback(
-    async ({ portPath, baudRate, transport, wifi } = {}) => {
+    async ({ portPath, baudRate, transport, wifi, usbDispatchMode } = {}) => {
       if (typeof window.electron.mcuConnect !== 'function') {
         return { success: false, error: 'MCU API unavailable' };
       }
@@ -117,6 +118,7 @@ function useMcuConnection() {
           baudRate,
           transport: selectedTransport,
           wifi,
+          usbDispatchMode,
         });
         if (result?.success && result?.status) {
           setStatus((prev) => ({ ...prev, ...result.status }));
@@ -186,7 +188,7 @@ function useMcuConnection() {
   );
 
   const testLink = useCallback(
-    async ({ portPath, baudRate, transport, wifi } = {}) => {
+    async ({ portPath, baudRate, transport, wifi, usbDispatchMode } = {}) => {
       if (typeof window.electron.mcuTestLink !== 'function') {
         return { success: false, error: 'MCU API unavailable' };
       }
@@ -212,6 +214,7 @@ function useMcuConnection() {
           baudRate,
           transport: selectedTransport,
           wifi,
+          usbDispatchMode,
         });
       } finally {
         setIsTestingLink(false);
