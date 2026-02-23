@@ -8,7 +8,7 @@
  */
 import * as pathlib from 'path';
 import os from 'os';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import * as http from 'http';
 import * as https from 'https';
 import { URL } from 'url';
@@ -94,11 +94,16 @@ const MCU_WIFI_PROTOCOL_NAME = 'wifi-http-json-v1';
 const MCU_WIFI_PROTOCOL_FRAMING = 'http-json-post';
 const MCU_PROTOCOL_ENCODING = 'utf-8';
 const MCU_LOG_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_runtime.jsonl');
+const MCU_DRIVER_LOG_FILE_PATH = pathlib.join(
+  APP_DATA_DIRS.logs,
+  'mcu_driver_runtime.jsonl',
+);
 const MCU_STATE_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_state.json');
 const MCU_LOG_ROTATE_BYTES = 8 * 1024 * 1024;
 const CH340_DRIVER_EXECUTABLE_PATH = pathlib.resolve(
   'tools/drivers/ch340/CH341SER.EXE',
 );
+const DEFAULT_LED_BRIGHTNESS_PERCENT = 60;
 
 type SerialPortEntry = {
   path: string;
@@ -508,6 +513,29 @@ const writeMcuLog = (
   }
 };
 
+const writeMcuDriverLog = (
+  event: string,
+  details: Record<string, unknown> = {},
+  level: 'info' | 'warn' | 'error' = 'info',
+) => {
+  try {
+    ensureDirectory(APP_DATA_DIRS.logs);
+    const entry = {
+      timestamp: new Date().toISOString(),
+      level,
+      event,
+      details,
+    };
+    fs.appendFileSync(
+      MCU_DRIVER_LOG_FILE_PATH,
+      `${stringifyLogEntry(entry)}\n`,
+      'utf8',
+    );
+  } catch (error: any) {
+    log.error('Ошибка записи лога драйвера', error);
+  }
+};
+
 const markMcuError = (errorMessage: string) => {
   mcuRuntimeMetrics.lastError = errorMessage;
   mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
@@ -565,6 +593,85 @@ const mapByUsbDispatchMode = async <TInput, TResult>({
   }
 
   return mapSequential(items, mapper);
+};
+
+const launchCh340DriverFromApp = async () => {
+  if (process.platform !== 'win32') {
+    const errorMessage = 'Запуск CH340 поддерживается только на Windows';
+    writeMcuDriverLog(
+      'mcu.driver.launch.skipped',
+      {
+        reason: 'unsupported-platform',
+        platform: process.platform,
+      },
+      'warn',
+    );
+    return {
+      success: false,
+      error: errorMessage,
+    };
+  }
+
+  if (!fs.existsSync(CH340_DRIVER_EXECUTABLE_PATH)) {
+    const errorMessage =
+      'Файл драйвера CH340 не найден (tools/drivers/ch340/CH341SER.EXE)';
+    writeMcuDriverLog(
+      'mcu.driver.launch.failed',
+      {
+        reason: 'driver-file-not-found',
+        driverPath: CH340_DRIVER_EXECUTABLE_PATH,
+      },
+      'error',
+    );
+    return {
+      success: false,
+      error: errorMessage,
+      driverPath: CH340_DRIVER_EXECUTABLE_PATH,
+    };
+  }
+
+  try {
+    const childProcess = spawn(CH340_DRIVER_EXECUTABLE_PATH, [], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    childProcess.unref();
+    const launchedAt = new Date().toISOString();
+    writeMcuDriverLog('mcu.driver.launch.success', {
+      driverPath: CH340_DRIVER_EXECUTABLE_PATH,
+      pid: childProcess.pid || 0,
+      launchedAt,
+    });
+    writeMcuLog('mcu.driver.launch.success', {
+      driverPath: CH340_DRIVER_EXECUTABLE_PATH,
+      pid: childProcess.pid || 0,
+      launchedAt,
+    });
+
+    return {
+      success: true,
+      driverPath: CH340_DRIVER_EXECUTABLE_PATH,
+      pid: childProcess.pid || 0,
+      launchedAt,
+    };
+  } catch (error: any) {
+    const errorMessage =
+      error?.message || 'Не удалось запустить установщик CH340';
+    writeMcuDriverLog(
+      'mcu.driver.launch.error',
+      {
+        driverPath: CH340_DRIVER_EXECUTABLE_PATH,
+        error: errorMessage,
+      },
+      'error',
+    );
+    return {
+      success: false,
+      error: errorMessage,
+      driverPath: CH340_DRIVER_EXECUTABLE_PATH,
+    };
+  }
 };
 
 const normalizePowerShellOutputEncoding = (script: string) => {
@@ -1480,6 +1587,52 @@ const normalizeHexColorToken = (
   return fallbackColor;
 };
 
+const normalizeLedBrightnessPercent = (
+  rawValue: unknown,
+  fallbackValue = DEFAULT_LED_BRIGHTNESS_PERCENT,
+) => {
+  const parsed = Number(rawValue);
+  if (!Number.isFinite(parsed)) {
+    return fallbackValue;
+  }
+
+  return Math.max(1, Math.min(100, Math.floor(parsed)));
+};
+
+const scaleHexColorByBrightness = (
+  rawColor: unknown,
+  brightnessPercent: number,
+) => {
+  const normalizedColor = normalizeHexColorToken(rawColor, '000000');
+  const safeBrightnessPercent = normalizeLedBrightnessPercent(
+    brightnessPercent,
+    DEFAULT_LED_BRIGHTNESS_PERCENT,
+  );
+  if (safeBrightnessPercent >= 100) {
+    return normalizedColor;
+  }
+
+  const ratio = safeBrightnessPercent / 100;
+  const red = Math.round(
+    Number.parseInt(normalizedColor.slice(0, 2), 16) * ratio,
+  );
+  const green = Math.round(
+    Number.parseInt(normalizedColor.slice(2, 4), 16) * ratio,
+  );
+  const blue = Math.round(
+    Number.parseInt(normalizedColor.slice(4, 6), 16) * ratio,
+  );
+
+  return [red, green, blue]
+    .map((channelValue) =>
+      Math.max(0, Math.min(255, channelValue))
+        .toString(16)
+        .padStart(2, '0')
+        .toUpperCase(),
+    )
+    .join('');
+};
+
 const normalizeMcuDeviceConfig = (rawConfig: any) => {
   const resolvedPinMap: Record<string, string> = {};
   Object.keys(DEFAULT_WEMOS_LED_PIN_MAP).forEach((channelId) => {
@@ -1511,6 +1664,10 @@ const normalizeMcuDeviceConfig = (rawConfig: any) => {
     protocolMode: normalizeMcuProtocolMode(rawConfig?.protocolMode),
     usbDispatchMode: normalizeMcuUsbDispatchMode(rawConfig?.usbDispatchMode),
     baudRate: resolveBaudRate(rawConfig?.baudRate),
+    ledBrightnessPercent: normalizeLedBrightnessPercent(
+      rawConfig?.ledBrightnessPercent,
+      DEFAULT_LED_BRIGHTNESS_PERCENT,
+    ),
     allowD0,
     testLedColor: normalizeHexColorToken(rawConfig?.testLedColor, 'FF5500'),
     ledPinMap: resolvedPinMap,
@@ -2238,6 +2395,55 @@ const buildFramesFromRuntimeSequences = ({
   return frames;
 };
 
+const applyBrightnessToFrame = (
+  frame: Record<string, string[]>,
+  brightnessPercent: number,
+) => {
+  const safeBrightnessPercent = normalizeLedBrightnessPercent(
+    brightnessPercent,
+    DEFAULT_LED_BRIGHTNESS_PERCENT,
+  );
+  if (safeBrightnessPercent >= 100) {
+    return frame;
+  }
+
+  const scaledFrame: Record<string, string[]> = {};
+  Object.entries(frame).forEach(([channelId, channelColors]) => {
+    if (!Array.isArray(channelColors)) {
+      scaledFrame[channelId] = [];
+      return;
+    }
+    scaledFrame[channelId] = channelColors.map((colorToken) =>
+      scaleHexColorByBrightness(colorToken, safeBrightnessPercent),
+    );
+  });
+
+  return scaledFrame;
+};
+
+const applyBrightnessToCompiledRows = ({
+  rows,
+  brightnessPercent,
+}: {
+  rows: CompiledFrameRow[];
+  brightnessPercent: number;
+}) => {
+  const safeBrightnessPercent = normalizeLedBrightnessPercent(
+    brightnessPercent,
+    DEFAULT_LED_BRIGHTNESS_PERCENT,
+  );
+  if (safeBrightnessPercent >= 100) {
+    return rows;
+  }
+
+  return rows.map((rowEntry) => ({
+    ...rowEntry,
+    frames: rowEntry.frames.map((frameEntry) =>
+      applyBrightnessToFrame(frameEntry, safeBrightnessPercent),
+    ),
+  }));
+};
+
 const compileScenarioRowsToFrames = ({
   scenarioData,
   frameMs,
@@ -2845,6 +3051,21 @@ ipcMain.handle('mcu:list-ports', async () => {
   };
 });
 
+ipcMain.handle('mcu:launch-ch340-driver', async () => {
+  const launchResult = await launchCh340DriverFromApp();
+  if (!launchResult.success) {
+    return launchResult;
+  }
+
+  const ports = await listWindowsSerialPorts();
+  const driverDiagnostics = buildDriverDiagnostics(ports);
+  return {
+    ...launchResult,
+    ports,
+    driverDiagnostics,
+  };
+});
+
 ipcMain.handle('mcu:status', async () => {
   writeMcuLog('mcu.status.read', {
     status: getMcuStatus(),
@@ -3365,6 +3586,10 @@ ipcMain.handle(
       transport: activeTransport,
       protocolMode,
       usbDispatchMode,
+      ledBrightnessPercent: normalizeLedBrightnessPercent(
+        normalizedDeviceConfig.ledBrightnessPercent,
+        DEFAULT_LED_BRIGHTNESS_PERCENT,
+      ),
       rows: Array.isArray(scenarioData) ? scenarioData.length : -1,
       connectedPorts: mcuConnectionState.connectedPorts,
       connectedTargets: mcuConnectionState.connectedTargets,
@@ -3412,6 +3637,14 @@ ipcMain.handle(
       const compiledScenario = compileScenarioRowsToFrames({
         scenarioData,
         frameMs: LED_FRAME_MS,
+      });
+      const ledBrightnessPercent = normalizeLedBrightnessPercent(
+        normalizedDeviceConfig.ledBrightnessPercent,
+        DEFAULT_LED_BRIGHTNESS_PERCENT,
+      );
+      const compiledRows = applyBrightnessToCompiledRows({
+        rows: compiledScenario.rows,
+        brightnessPercent: ledBrightnessPercent,
       });
       const compilationWarnings = [...compiledScenario.warnings];
       if (!compiledScenario.rows.length) {
@@ -3474,7 +3707,7 @@ ipcMain.handle(
         transmissionResults = await Promise.all(
           targetWifiNodes.map(async (target, targetIndex) => {
             const targetRow = pickCompiledRowForTarget({
-              rows: compiledScenario.rows,
+              rows: compiledRows,
               targetIndex,
               targetsCount: targetWifiNodes.length,
             });
@@ -3495,6 +3728,7 @@ ipcMain.handle(
               mode: normalizedMode,
               frameMs: targetRow.frameMs,
               fps: LED_FPS,
+              brightnessPercent: ledBrightnessPercent,
               rowId: targetRow.rowId,
               channelLedCounts: targetRow.channelLedCounts,
               frames: targetRow.frames,
@@ -3549,7 +3783,7 @@ ipcMain.handle(
           dispatchMode: usbDispatchMode,
           mapper: async (targetPortPath, targetIndex) => {
             const targetRow = pickCompiledRowForTarget({
-              rows: compiledScenario.rows,
+              rows: compiledRows,
               targetIndex,
               targetsCount: targetPorts.length,
             });
@@ -3632,7 +3866,7 @@ ipcMain.handle(
             protocolMode,
             targetPorts: transmissionResults.map((entry) => entry.portPath),
             failedPorts,
-            rows: compiledScenario.rows.map((row) => ({
+            rows: compiledRows.map((row) => ({
               rowId: row.rowId,
               frames: row.frames.length,
             })),
@@ -3752,7 +3986,8 @@ ipcMain.handle(
             compiled: {
               frameMs: compiledScenario.frameMs,
               fps: compiledScenario.fps,
-              rows: compiledScenario.rows.map((row) => ({
+              ledBrightnessPercent,
+              rows: compiledRows.map((row) => ({
                 rowId: row.rowId,
                 costumePath: row.costumePath,
                 totalDurationMs: row.totalDurationMs,
@@ -3793,7 +4028,8 @@ ipcMain.handle(
         requireSerialAck,
         frameMs: compiledScenario.frameMs,
         fps: compiledScenario.fps,
-        compiledRows: compiledScenario.rows.map((row) => ({
+        ledBrightnessPercent,
+        compiledRows: compiledRows.map((row) => ({
           rowId: row.rowId,
           totalFrames: row.frames.length,
           totalDurationMs: row.totalDurationMs,
@@ -3901,9 +4137,17 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     deviceConfig?.protocolMode || normalizedDeviceConfig.protocolMode,
   );
   mcuConnectionState.usbDispatchMode = usbDispatchMode;
+  const ledBrightnessPercent = normalizeLedBrightnessPercent(
+    normalizedDeviceConfig.ledBrightnessPercent,
+    DEFAULT_LED_BRIGHTNESS_PERCENT,
+  );
   const testColorHex = normalizeHexColorToken(
     color,
     normalizedDeviceConfig.testLedColor,
+  );
+  const appliedTestColorHex = scaleHexColorByBrightness(
+    testColorHex,
+    ledBrightnessPercent,
   );
 
   writeMcuLog('mcu.test-led.request', {
@@ -3911,6 +4155,8 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     protocolMode,
     usbDispatchMode,
     color: testColorHex,
+    appliedColor: appliedTestColorHex,
+    ledBrightnessPercent,
   });
 
   if (!mcuConnectionState.connected) {
@@ -3921,7 +4167,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
   }
 
   const compiledRow = buildTestLedFrameRow({
-    colorHex: testColorHex,
+    colorHex: appliedTestColorHex,
     frameMs: LED_FRAME_MS,
   });
 
@@ -3950,9 +4196,10 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
           protocolMode,
           type: 'test-led',
           frameMs: compiledRow.frameMs,
+          brightnessPercent: ledBrightnessPercent,
           channelLedCounts: compiledRow.channelLedCounts,
           frame: compiledRow.frames[0],
-          color: testColorHex,
+          color: appliedTestColorHex,
         };
         const payloadText = JSON.stringify(payload);
         const transferResult = await transmitPayloadToWifiTarget({
@@ -3993,9 +4240,10 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
             protocolMode,
             type: 'test-led',
             frameMs: compiledRow.frameMs,
+            brightnessPercent: ledBrightnessPercent,
             channelLedCounts: compiledRow.channelLedCounts,
             frame: compiledRow.frames[0],
-            color: testColorHex,
+            color: appliedTestColorHex,
           };
           const payloadText = JSON.stringify(payload);
           const transferResult = await transmitPayloadToSerialWindows({
@@ -4068,6 +4316,8 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
         protocolMode,
         usbDispatchMode,
         color: testColorHex,
+        appliedColor: appliedTestColorHex,
+        ledBrightnessPercent,
         failedPorts,
       },
       'error',
@@ -4094,6 +4344,8 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
         protocolMode,
         usbDispatchMode,
         color: testColorHex,
+        appliedColor: appliedTestColorHex,
+        ledBrightnessPercent,
         frameMs: compiledRow.frameMs,
         channelLedCounts: compiledRow.channelLedCounts,
         sentPorts,
@@ -4110,6 +4362,8 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     protocolMode,
     usbDispatchMode,
     color: testColorHex,
+    appliedColor: appliedTestColorHex,
+    ledBrightnessPercent,
     sentPorts: sentPorts.map((entry) => entry.portPath),
     failedPorts,
     auditFilePath,
@@ -4120,7 +4374,9 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     transport: activeTransport,
     protocolMode,
     usbDispatchMode,
-    color: `#${testColorHex}`,
+    color: `#${appliedTestColorHex}`,
+    requestedColor: `#${testColorHex}`,
+    ledBrightnessPercent,
     sentPorts: sentPorts.map((entry) => entry.portPath),
     failedPorts,
     portPath: sentPorts[0].portPath,

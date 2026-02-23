@@ -36,6 +36,8 @@ function McuConnectionPanel({
   onChangeProtocolMode,
   usbDispatchMode = 'sequential',
   onChangeUsbDispatchMode,
+  ledBrightnessPercent = 60,
+  onChangeLedBrightnessPercent,
   wifiSettings = null,
   onChangeWifiTargets,
   onChangeWifiProtocol,
@@ -317,6 +319,7 @@ function McuConnectionPanel({
         transport: transportMode,
         protocolMode,
         usbDispatchMode,
+        ledBrightnessPercent,
         baudRate,
         boardProfile,
         ledPinMap,
@@ -352,11 +355,43 @@ function McuConnectionPanel({
     mcu,
     protocolMode,
     usbDispatchMode,
+    ledBrightnessPercent,
     testLedColor,
     toast,
     transportMode,
     wifiSettings,
   ]);
+
+  const handleLaunchDriver = useCallback(async () => {
+    if (!mcu?.launchDriver) {
+      toast({
+        title: 'MCU API недоступен',
+        status: 'error',
+        duration: 2000,
+      });
+      return;
+    }
+
+    const result = await mcu.launchDriver();
+    if (!result?.success) {
+      toast({
+        title: 'Не удалось запустить CH340',
+        description: String(result?.error || 'Неизвестная ошибка'),
+        status: 'error',
+        duration: 2600,
+      });
+      return;
+    }
+
+    toast({
+      title: 'Запуск CH340 выполнен',
+      description: hasPath(result?.driverPath)
+        ? String(result.driverPath)
+        : 'Проверьте окно установки драйвера',
+      status: 'success',
+      duration: 2600,
+    });
+  }, [mcu, toast]);
 
   const content = (
     <Stack spacing={compact ? 2 : 3}>
@@ -446,6 +481,13 @@ function McuConnectionPanel({
             >
               Обновить порты
             </Button>
+            <Button
+              variant="outline"
+              isLoading={Boolean(mcu.isLaunchingDriver)}
+              onClick={handleLaunchDriver}
+            >
+              Запустить CH340
+            </Button>
           </HStack>
         </FormControl>
       ) : (
@@ -530,6 +572,21 @@ function McuConnectionPanel({
             type="number"
             value={baudRate}
             onChange={(event) => onChangeBaudRate(event.target.value)}
+          />
+        </FormControl>
+      ) : null}
+
+      {typeof onChangeLedBrightnessPercent === 'function' ? (
+        <FormControl maxW="260px">
+          <FormLabel>Яркость LED, %</FormLabel>
+          <Input
+            type="number"
+            min={1}
+            max={100}
+            value={Number(ledBrightnessPercent || 60)}
+            onChange={(event) =>
+              onChangeLedBrightnessPercent(event.target.value)
+            }
           />
         </FormControl>
       ) : null}

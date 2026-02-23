@@ -39,6 +39,8 @@ function SettingsPage({ settingsApi, mcu }) {
           onChangeProtocolMode={settingsApi.setMcuProtocolMode}
           usbDispatchMode={settingsApi.settings.mcu.usbDispatchMode}
           onChangeUsbDispatchMode={settingsApi.setMcuUsbDispatchMode}
+          ledBrightnessPercent={settingsApi.settings.mcu.ledBrightnessPercent}
+          onChangeLedBrightnessPercent={settingsApi.setMcuLedBrightnessPercent}
           baudRate={settingsApi.settings.mcu.baudRate}
           onChangeBaudRate={settingsApi.setMcuBaudRate}
           boardProfile={settingsApi.settings.mcu.boardProfile}

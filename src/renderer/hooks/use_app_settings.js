@@ -44,6 +44,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     protocolMode: MCU_PROTOCOL_JSON_FRAMES,
     usbDispatchMode: MCU_USB_DISPATCH_SEQUENTIAL,
     baudRate: 115200,
+    ledBrightnessPercent: 60,
     boardProfile: WEMOS_BOARD_PROFILE,
     allowD0: false,
     testLedColor: '#FF5500',
@@ -69,6 +70,15 @@ const coercePositiveInteger = (rawValue, fallbackValue) => {
   }
 
   return fallbackValue;
+};
+
+const normalizeBrightnessPercent = (rawValue, fallbackValue) => {
+  const parsed = Number(rawValue);
+  if (!Number.isFinite(parsed)) {
+    return fallbackValue;
+  }
+
+  return Math.max(1, Math.min(100, Math.floor(parsed)));
 };
 
 const normalizePin = (rawPin, fallbackPin) => {
@@ -214,6 +224,10 @@ const mergeWithDefaults = (rawSettings) => ({
     usbDispatchMode: normalizeUsbDispatchMode(
       rawSettings?.mcu?.usbDispatchMode,
     ),
+    ledBrightnessPercent: normalizeBrightnessPercent(
+      rawSettings?.mcu?.ledBrightnessPercent,
+      DEFAULT_SETTINGS.mcu.ledBrightnessPercent,
+    ),
     baudRate: coercePositiveInteger(
       rawSettings?.mcu?.baudRate,
       DEFAULT_SETTINGS.mcu.baudRate,
@@ -274,6 +288,19 @@ function useAppSettings() {
       mcu: {
         ...prev.mcu,
         baudRate: coercePositiveInteger(nextBaudRate, prev.mcu.baudRate),
+      },
+    }));
+  }, []);
+
+  const setMcuLedBrightnessPercent = useCallback((nextLedBrightnessPercent) => {
+    setSettings((prev) => ({
+      ...prev,
+      mcu: {
+        ...prev.mcu,
+        ledBrightnessPercent: normalizeBrightnessPercent(
+          nextLedBrightnessPercent,
+          prev.mcu.ledBrightnessPercent,
+        ),
       },
     }));
   }, []);
@@ -466,6 +493,7 @@ function useAppSettings() {
       setMcuTransport,
       setMcuProtocolMode,
       setMcuUsbDispatchMode,
+      setMcuLedBrightnessPercent,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,
@@ -483,6 +511,7 @@ function useAppSettings() {
       setMcuTransport,
       setMcuProtocolMode,
       setMcuUsbDispatchMode,
+      setMcuLedBrightnessPercent,
       setMcuBaudRate,
       setMcuLedPin,
       setMcuAllowD0,

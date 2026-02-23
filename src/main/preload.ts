@@ -19,6 +19,7 @@ const electronHandler = {
     ipcRenderer.invoke('create-scenario-archive', { scenarioPath }),
   mcuListPorts: () => ipcRenderer.invoke('mcu:list-ports'),
   mcuStatus: () => ipcRenderer.invoke('mcu:status'),
+  mcuLaunchCh340Driver: () => ipcRenderer.invoke('mcu:launch-ch340-driver'),
   mcuConnect: (
     payloadOrPortPath:
       | {

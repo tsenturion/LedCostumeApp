@@ -44,6 +44,7 @@ function useMcuConnection() {
   const [isSending, setIsSending] = useState(false);
   const [isTestingLink, setIsTestingLink] = useState(false);
   const [isTestingLed, setIsTestingLed] = useState(false);
+  const [isLaunchingDriver, setIsLaunchingDriver] = useState(false);
 
   const isConnected = useMemo(
     () => Boolean(status.connected),
@@ -239,6 +240,23 @@ function useMcuConnection() {
     }
   }, []);
 
+  const launchDriver = useCallback(async () => {
+    if (typeof window.electron.mcuLaunchCh340Driver !== 'function') {
+      return { success: false, error: 'MCU API unavailable' };
+    }
+
+    setIsLaunchingDriver(true);
+    try {
+      const result = await window.electron.mcuLaunchCh340Driver();
+      if (result?.success) {
+        await refreshPorts();
+      }
+      return result;
+    } finally {
+      setIsLaunchingDriver(false);
+    }
+  }, [refreshPorts]);
+
   useEffect(() => {
     refreshStatus();
     refreshPorts();
@@ -255,6 +273,7 @@ function useMcuConnection() {
     isSending,
     isTestingLink,
     isTestingLed,
+    isLaunchingDriver,
     refreshStatus,
     refreshPorts,
     connect,
@@ -262,6 +281,7 @@ function useMcuConnection() {
     sendScenario,
     testLink,
     testLed,
+    launchDriver,
   };
 }
 

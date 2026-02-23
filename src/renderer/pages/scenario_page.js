@@ -409,6 +409,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
           transport: settingsApi.settings.mcu.transport,
           protocolMode: settingsApi.settings.mcu.protocolMode,
           usbDispatchMode: settingsApi.settings.mcu.usbDispatchMode,
+          ledBrightnessPercent: settingsApi.settings.mcu.ledBrightnessPercent,
           boardProfile: settingsApi.settings.mcu.boardProfile,
           baudRate: settingsApi.settings.mcu.baudRate,
           ledPinMap: settingsApi.settings.mcu.ledPinMap,
@@ -459,6 +460,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
       settingsApi.settings.mcu.transport,
       settingsApi.settings.mcu.protocolMode,
       settingsApi.settings.mcu.usbDispatchMode,
+      settingsApi.settings.mcu.ledBrightnessPercent,
       scenarioFile.data,
       settingsApi.settings.mcu.allowD0,
       settingsApi.settings.mcu.baudRate,
@@ -488,6 +490,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
         transport: settingsApi.settings.mcu.transport,
         protocolMode: settingsApi.settings.mcu.protocolMode,
         usbDispatchMode: settingsApi.settings.mcu.usbDispatchMode,
+        ledBrightnessPercent: settingsApi.settings.mcu.ledBrightnessPercent,
         boardProfile: settingsApi.settings.mcu.boardProfile,
         baudRate: settingsApi.settings.mcu.baudRate,
         ledPinMap: settingsApi.settings.mcu.ledPinMap,
@@ -522,6 +525,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
     settingsApi.settings.mcu.ledPinMap,
     settingsApi.settings.mcu.protocolMode,
     settingsApi.settings.mcu.usbDispatchMode,
+    settingsApi.settings.mcu.ledBrightnessPercent,
     settingsApi.settings.mcu.transport,
     settingsApi.settings.mcu.wifi,
     toast,
@@ -797,6 +801,12 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
               onChangeProtocolMode={settingsApi.setMcuProtocolMode}
               usbDispatchMode={settingsApi.settings.mcu.usbDispatchMode}
               onChangeUsbDispatchMode={settingsApi.setMcuUsbDispatchMode}
+              ledBrightnessPercent={
+                settingsApi.settings.mcu.ledBrightnessPercent
+              }
+              onChangeLedBrightnessPercent={
+                settingsApi.setMcuLedBrightnessPercent
+              }
               baudRate={settingsApi.settings.mcu.baudRate}
               onChangeBaudRate={settingsApi.setMcuBaudRate}
               boardProfile={settingsApi.settings.mcu.boardProfile}
