@@ -560,7 +560,7 @@ function McuConnectionPanel({
             </FormControl>
           </SimpleGrid>
           <Text fontSize="xs" color="slate.600">
-            Заготовка рассчитана на HTTP JSON API в прошивке МК.
+            Для Wi-Fi используйте прошивку из `firmware/wemos_wifi_http_json`.
           </Text>
         </Stack>
       )}

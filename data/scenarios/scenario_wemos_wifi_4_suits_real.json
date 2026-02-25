@@ -1,0 +1,46 @@
+[
+  {
+    "id": "wifi-real-row-1",
+    "costume": "data/costumes/wemos_suit_01.json",
+    "patterns": [
+      {
+        "id": "wifi-real-pattern-1",
+        "name": "data/patterns/wemos_pattern_01.json",
+        "pause_len": 400
+      }
+    ]
+  },
+  {
+    "id": "wifi-real-row-2",
+    "costume": "data/costumes/wemos_suit_02.json",
+    "patterns": [
+      {
+        "id": "wifi-real-pattern-2",
+        "name": "data/patterns/wemos_pattern_02.json",
+        "pause_len": 600
+      }
+    ]
+  },
+  {
+    "id": "wifi-real-row-3",
+    "costume": "data/costumes/wemos_suit_03.json",
+    "patterns": [
+      {
+        "id": "wifi-real-pattern-3",
+        "name": "data/patterns/wemos_pattern_03.json",
+        "pause_len": 800
+      }
+    ]
+  },
+  {
+    "id": "wifi-real-row-4",
+    "costume": "data/costumes/wemos_suit_04.json",
+    "patterns": [
+      {
+        "id": "wifi-real-pattern-4",
+        "name": "data/patterns/wemos_pattern_04.json",
+        "pause_len": 1000
+      }
+    ]
+  }
+]

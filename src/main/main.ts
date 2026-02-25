@@ -1560,6 +1560,159 @@ const transmitPayloadToWifiTarget = async ({
   };
 };
 
+const transmitJsonStreamToWifiTarget = async ({
+  target,
+  payloads,
+  interPayloadDelayMs = 0,
+}: {
+  target: McuWifiTarget;
+  payloads: string[];
+  interPayloadDelayMs?: number;
+}): Promise<McuTransferResult> => {
+  writeMcuLog('mcu.wifi.tx.stream.request', {
+    targetId: target.id,
+    sendUrl: target.sendUrl,
+    payloadCount: Array.isArray(payloads) ? payloads.length : 0,
+    payloadBytes: (Array.isArray(payloads) ? payloads : []).reduce(
+      (sumBytes, payloadText) =>
+        sumBytes + Buffer.byteLength(payloadText || '', 'utf8'),
+      0,
+    ),
+    timeoutMs: target.timeoutMs,
+    interPayloadDelayMs,
+  });
+
+  if (!Array.isArray(payloads) || payloads.length === 0) {
+    return {
+      success: false,
+      error: 'Пустой поток данных для отправки по Wi-Fi',
+      statusCode: 0,
+      bytesWritten: 0,
+      bytesRead: 0,
+    };
+  }
+
+  const payloadResults = await mapSequential(
+    payloads,
+    async (payloadText, i) => {
+      const response = await runHttpRequest({
+        url: target.sendUrl,
+        method: 'POST',
+        bodyText: payloadText,
+        timeoutMs: target.timeoutMs,
+      });
+      const responseText = String(response.response || '');
+      const isSuccess =
+        Boolean(response.success) &&
+        Number(response.statusCode || 0) >= 200 &&
+        Number(response.statusCode || 0) < 300;
+
+      if (interPayloadDelayMs > 0 && i < payloads.length - 1 && isSuccess) {
+        await sleepMs(interPayloadDelayMs);
+      }
+
+      return {
+        index: i,
+        payloadText,
+        response,
+        responseText,
+        success: isSuccess,
+      };
+    },
+  );
+
+  let totalSentBytes = 0;
+  let totalRxBytes = 0;
+  let successfulMessages = 0;
+  let lastResponseText = '';
+  let failedEntry: {
+    index: number;
+    response: McuTransferResult;
+    responseText: string;
+  } | null = null;
+
+  payloadResults.forEach((entry) => {
+    const sentBytes = Buffer.byteLength(entry.payloadText || '', 'utf8');
+    totalSentBytes += sentBytes;
+    const rxBytes = Buffer.byteLength(entry.responseText || '', 'utf8');
+    totalRxBytes += rxBytes;
+
+    if (entry.success) {
+      successfulMessages += 1;
+      if (isValidPath(entry.responseText)) {
+        lastResponseText = entry.responseText;
+      }
+      return;
+    }
+
+    if (!failedEntry) {
+      failedEntry = {
+        index: entry.index,
+        response: entry.response,
+        responseText: entry.responseText,
+      };
+    }
+  });
+
+  const success = !failedEntry;
+  if (success) {
+    mcuRuntimeMetrics.txMessages += successfulMessages;
+    mcuRuntimeMetrics.txBytes += totalSentBytes;
+    if (totalRxBytes > 0) {
+      mcuRuntimeMetrics.rxMessages += successfulMessages;
+      mcuRuntimeMetrics.rxBytes += totalRxBytes;
+    }
+    mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+  } else if (isValidPath(failedEntry?.response?.error)) {
+    markMcuError(String(failedEntry?.response?.error));
+  }
+
+  writeMcuLog(
+    'mcu.wifi.tx.stream.result',
+    {
+      targetId: target.id,
+      sendUrl: target.sendUrl,
+      success,
+      payloadCount: payloads.length,
+      successfulMessages,
+      failedIndex: failedEntry?.index ?? -1,
+      statusCode: failedEntry?.response?.statusCode || 200,
+      sentBytes: totalSentBytes,
+      rxBytes: totalRxBytes,
+      responsePreview: String(
+        failedEntry?.responseText || lastResponseText || '',
+      ).slice(0, 400),
+      dataTransmitted: success,
+      dataReceivedFromMcu: totalRxBytes > 0,
+      error:
+        failedEntry?.response?.error ||
+        (success ? '' : 'Не удалось отправить поток кадров по Wi-Fi'),
+    },
+    success ? 'info' : 'warn',
+  );
+
+  if (!success) {
+    return {
+      success: false,
+      error:
+        failedEntry?.response?.error ||
+        'Не удалось отправить поток кадров по Wi-Fi',
+      statusCode: Number(failedEntry?.response?.statusCode || 0),
+      response: failedEntry?.responseText || '',
+      bytesWritten: totalSentBytes,
+      bytesRead: totalRxBytes,
+    };
+  }
+
+  return {
+    success: true,
+    statusCode: 200,
+    response: lastResponseText,
+    bytesWritten: totalSentBytes,
+    bytesRead: totalRxBytes,
+  };
+};
+
 const normalizeWemosPinName = (rawPin: unknown, fallbackPin: string) => {
   const normalizedPin = String(rawPin || '')
     .trim()
@@ -2656,6 +2809,59 @@ const buildJsonFrameStreamLines = ({
   return lines;
 };
 
+const buildWifiFrameStreamPayloads = ({
+  compiledRow,
+  mode,
+  protocolMode,
+  brightnessPercent,
+}: {
+  compiledRow: CompiledFrameRow;
+  mode: string;
+  protocolMode: McuProtocolMode;
+  brightnessPercent: number;
+}) => {
+  const payloads: string[] = [];
+  payloads.push(
+    JSON.stringify({
+      protocolVersion: 1,
+      protocolMode,
+      type: 'start',
+      mode,
+      frameMs: compiledRow.frameMs,
+      fps: LED_FPS,
+      rowId: compiledRow.rowId,
+      totalFrames: compiledRow.frames.length,
+      channelLedCounts: compiledRow.channelLedCounts,
+      brightnessPercent,
+    }),
+  );
+
+  compiledRow.frames.forEach((frameEntry, frameIndex) => {
+    payloads.push(
+      JSON.stringify({
+        protocolVersion: 1,
+        protocolMode,
+        type: 'frame',
+        rowId: compiledRow.rowId,
+        index: frameIndex,
+        channels: frameEntry,
+      }),
+    );
+  });
+
+  payloads.push(
+    JSON.stringify({
+      protocolVersion: 1,
+      protocolMode,
+      type: 'end',
+      rowId: compiledRow.rowId,
+      totalFrames: compiledRow.frames.length,
+    }),
+  );
+
+  return payloads;
+};
+
 const buildRawRgbFrameStreamLines = ({
   compiledRow,
   mode,
@@ -3722,26 +3928,25 @@ ipcMain.handle(
                 },
               };
             }
-            const payload = {
-              protocolVersion: 1,
-              protocolMode,
+            const payloads = buildWifiFrameStreamPayloads({
+              compiledRow: targetRow,
               mode: normalizedMode,
-              frameMs: targetRow.frameMs,
-              fps: LED_FPS,
+              protocolMode,
               brightnessPercent: ledBrightnessPercent,
-              rowId: targetRow.rowId,
-              channelLedCounts: targetRow.channelLedCounts,
-              frames: targetRow.frames,
-            };
-            const payloadText = JSON.stringify(payload);
-            const transferResult = await transmitPayloadToWifiTarget({
+            });
+            const transferResult = await transmitJsonStreamToWifiTarget({
               target,
-              payloadText,
+              payloads,
+              interPayloadDelayMs: 0,
             });
             return {
               portPath: target.id,
               rowId: targetRow.rowId,
-              payloadBytesEstimate: Buffer.byteLength(payloadText, 'utf8'),
+              payloadBytesEstimate: payloads.reduce(
+                (sumBytes, payloadText) =>
+                  sumBytes + Buffer.byteLength(payloadText, 'utf8'),
+                0,
+              ),
               transferResult,
             };
           }),
