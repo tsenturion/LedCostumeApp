@@ -45,6 +45,10 @@ function useMcuConnection() {
   const [isTestingLink, setIsTestingLink] = useState(false);
   const [isTestingLed, setIsTestingLed] = useState(false);
   const [isLaunchingDriver, setIsLaunchingDriver] = useState(false);
+  const [isProvisioningWifi, setIsProvisioningWifi] = useState(false);
+  const [isDiscoveringWifiTargets, setIsDiscoveringWifiTargets] =
+    useState(false);
+  const [isGeneratingWifiIno, setIsGeneratingWifiIno] = useState(false);
 
   const isConnected = useMemo(
     () => Boolean(status.connected),
@@ -257,6 +261,58 @@ function useMcuConnection() {
     }
   }, [refreshPorts]);
 
+  const provisionWifi = useCallback(async (payload = {}) => {
+    if (typeof window.electron.mcuProvisionWifi !== 'function') {
+      return { success: false, error: 'MCU API unavailable' };
+    }
+
+    setIsProvisioningWifi(true);
+    try {
+      return await window.electron.mcuProvisionWifi(payload);
+    } finally {
+      setIsProvisioningWifi(false);
+    }
+  }, []);
+
+  const clearProvisioning = useCallback(async (payload = {}) => {
+    if (typeof window.electron.mcuProvisionClear !== 'function') {
+      return { success: false, error: 'MCU API unavailable' };
+    }
+
+    setIsProvisioningWifi(true);
+    try {
+      return await window.electron.mcuProvisionClear(payload);
+    } finally {
+      setIsProvisioningWifi(false);
+    }
+  }, []);
+
+  const generateWifiIno = useCallback(async (payload = {}) => {
+    if (typeof window.electron.mcuGenerateWifiIno !== 'function') {
+      return { success: false, error: 'MCU API unavailable' };
+    }
+
+    setIsGeneratingWifiIno(true);
+    try {
+      return await window.electron.mcuGenerateWifiIno(payload);
+    } finally {
+      setIsGeneratingWifiIno(false);
+    }
+  }, []);
+
+  const discoverWifiTargets = useCallback(async (payload = {}) => {
+    if (typeof window.electron.mcuDiscoverWifiTargets !== 'function') {
+      return { success: false, error: 'MCU API unavailable' };
+    }
+
+    setIsDiscoveringWifiTargets(true);
+    try {
+      return await window.electron.mcuDiscoverWifiTargets(payload);
+    } finally {
+      setIsDiscoveringWifiTargets(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshStatus();
     refreshPorts();
@@ -274,6 +330,9 @@ function useMcuConnection() {
     isTestingLink,
     isTestingLed,
     isLaunchingDriver,
+    isProvisioningWifi,
+    isDiscoveringWifiTargets,
+    isGeneratingWifiIno,
     refreshStatus,
     refreshPorts,
     connect,
@@ -282,6 +341,10 @@ function useMcuConnection() {
     testLink,
     testLed,
     launchDriver,
+    provisionWifi,
+    clearProvisioning,
+    discoverWifiTargets,
+    generateWifiIno,
   };
 }
 

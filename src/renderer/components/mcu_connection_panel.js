@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Badge,
   Box,
@@ -77,6 +77,18 @@ function McuConnectionPanel({
     }
     return 'Порт не выбран';
   })();
+  const [wifiUiMode, setWifiUiMode] = useState('runtime');
+  const [provisionTargets, setProvisionTargets] = useState('192.168.4.1');
+  const [provisionSsid, setProvisionSsid] = useState('');
+  const [provisionPassword, setProvisionPassword] = useState('');
+  const [provisionDeviceId, setProvisionDeviceId] = useState('');
+  const [restartAfterProvision, setRestartAfterProvision] = useState(true);
+  const [didAutoDiscoverWifi, setDidAutoDiscoverWifi] = useState(false);
+  const isProvisioningMode =
+    isWifiTransport && String(wifiUiMode) === 'provisioning';
+  const displayedProtocolMode = isWifiTransport
+    ? 'json-frames-v1'
+    : protocolMode;
 
   const handleRefreshPorts = useCallback(async () => {
     if (isWifiTransport) {
@@ -393,6 +405,279 @@ function McuConnectionPanel({
     });
   }, [mcu, toast]);
 
+  const handleProvisionWifi = useCallback(async () => {
+    if (!mcu?.provisionWifi) {
+      toast({
+        title: 'MCU API недоступен',
+        status: 'error',
+        duration: 2200,
+      });
+      return;
+    }
+
+    if (!hasPath(provisionTargets)) {
+      toast({
+        title: 'Не заданы цели первичной настройки',
+        description: 'Укажите IP/host плат (обычно 192.168.4.1)',
+        status: 'warning',
+        duration: 2400,
+      });
+      return;
+    }
+
+    if (!hasPath(provisionSsid)) {
+      toast({
+        title: 'Не задан SSID',
+        description: 'Введите имя рабочей Wi-Fi сети',
+        status: 'warning',
+        duration: 2200,
+      });
+      return;
+    }
+
+    const result = await mcu.provisionWifi({
+      targets: provisionTargets,
+      protocol: String(wifiSettings?.protocol || 'http'),
+      port: Number(wifiSettings?.port || 80),
+      timeoutMs: Number(wifiSettings?.timeoutMs || 2500),
+      ssid: provisionSsid,
+      password: provisionPassword,
+      deviceId: provisionDeviceId,
+      restartAfterSave: restartAfterProvision,
+    });
+
+    if (!result?.success) {
+      toast({
+        title: 'Первичная настройка не выполнена',
+        description: String(result?.error || 'Неизвестная ошибка'),
+        status: 'error',
+        duration: 3200,
+      });
+      return;
+    }
+
+    const successCount = Array.isArray(result.successfulTargets)
+      ? result.successfulTargets.length
+      : 0;
+    const failedCount = Array.isArray(result.failedTargets)
+      ? result.failedTargets.length
+      : 0;
+    const runtimeTargets = Array.isArray(result.runtimeTargets)
+      ? result.runtimeTargets
+          .map((entry) => String(entry || '').trim())
+          .filter((entry) => hasPath(entry))
+      : [];
+    if (
+      runtimeTargets.length > 0 &&
+      typeof onChangeWifiTargets === 'function'
+    ) {
+      onChangeWifiTargets(runtimeTargets.join(', '));
+    }
+    toast({
+      title: 'Первичная настройка завершена',
+      description:
+        runtimeTargets.length > 0
+          ? `Успешно: ${successCount}, с ошибками: ${failedCount}. Узлы подставлены автоматически (${runtimeTargets.length}).`
+          : `Успешно: ${successCount}, с ошибками: ${failedCount}`,
+      status: failedCount > 0 ? 'warning' : 'success',
+      duration: 3000,
+    });
+  }, [
+    mcu,
+    onChangeWifiTargets,
+    provisionDeviceId,
+    provisionPassword,
+    provisionSsid,
+    provisionTargets,
+    restartAfterProvision,
+    toast,
+    wifiSettings?.port,
+    wifiSettings?.protocol,
+    wifiSettings?.timeoutMs,
+  ]);
+
+  const handleDiscoverWifiTargets = useCallback(
+    async (isAutoMode = false) => {
+      if (!mcu?.discoverWifiTargets) {
+        if (!isAutoMode) {
+          toast({
+            title: 'MCU API недоступен',
+            status: 'error',
+            duration: 2200,
+          });
+        }
+        return null;
+      }
+
+      let result = null;
+      try {
+        result = await mcu.discoverWifiTargets({
+          targets: String(wifiSettings?.targets || ''),
+          protocol: String(wifiSettings?.protocol || 'http'),
+          port: Number(wifiSettings?.port || 80),
+          connectPath: String(wifiSettings?.connectPath || '/status'),
+          timeoutMs: 220,
+          maxHosts: 512,
+          concurrency: 48,
+        });
+      } catch (error) {
+        result = {
+          success: false,
+          error: String(error?.message || error || 'Ошибка автообнаружения'),
+        };
+      }
+
+      const discoveredTargets = Array.isArray(result?.targets)
+        ? result.targets
+            .map((entry) => String(entry || '').trim())
+            .filter((entry) => hasPath(entry))
+        : [];
+      if (result?.success && discoveredTargets.length > 0) {
+        if (typeof onChangeWifiTargets === 'function') {
+          onChangeWifiTargets(discoveredTargets.join(', '));
+        }
+        if (!isAutoMode) {
+          toast({
+            title: 'Wi-Fi узлы обнаружены',
+            description: `Найдено устройств: ${discoveredTargets.length}`,
+            status: 'success',
+            duration: 2400,
+          });
+        }
+        return result;
+      }
+
+      if (!isAutoMode) {
+        toast({
+          title: 'Wi-Fi узлы не найдены',
+          description:
+            'Автообнаружение не нашло доступных плат в локальной сети',
+          status: 'warning',
+          duration: 2600,
+        });
+      }
+      return result;
+    },
+    [
+      mcu,
+      onChangeWifiTargets,
+      toast,
+      wifiSettings?.connectPath,
+      wifiSettings?.port,
+      wifiSettings?.protocol,
+      wifiSettings?.targets,
+    ],
+  );
+
+  useEffect(() => {
+    if (!isWifiTransport || isProvisioningMode) {
+      setDidAutoDiscoverWifi(false);
+      return;
+    }
+
+    if (didAutoDiscoverWifi || hasPath(wifiSettings?.targets)) {
+      return;
+    }
+
+    setDidAutoDiscoverWifi(true);
+    handleDiscoverWifiTargets(true).catch(() => null);
+  }, [
+    didAutoDiscoverWifi,
+    handleDiscoverWifiTargets,
+    isProvisioningMode,
+    isWifiTransport,
+    wifiSettings?.targets,
+  ]);
+
+  const handleClearProvisioning = useCallback(async () => {
+    if (!mcu?.clearProvisioning) {
+      toast({
+        title: 'MCU API недоступен',
+        status: 'error',
+        duration: 2200,
+      });
+      return;
+    }
+
+    if (!hasPath(provisionTargets)) {
+      toast({
+        title: 'Не заданы цели первичной настройки',
+        description: 'Укажите IP/host плат (обычно 192.168.4.1)',
+        status: 'warning',
+        duration: 2400,
+      });
+      return;
+    }
+
+    const result = await mcu.clearProvisioning({
+      targets: provisionTargets,
+      protocol: String(wifiSettings?.protocol || 'http'),
+      port: Number(wifiSettings?.port || 80),
+      timeoutMs: Number(wifiSettings?.timeoutMs || 2500),
+    });
+
+    if (!result?.success) {
+      toast({
+        title: 'Очистка первичной настройки не выполнена',
+        description: String(result?.error || 'Неизвестная ошибка'),
+        status: 'error',
+        duration: 3000,
+      });
+      return;
+    }
+
+    const successCount = Array.isArray(result.successfulTargets)
+      ? result.successfulTargets.length
+      : 0;
+    toast({
+      title: 'Первичная настройка очищена',
+      description: `Плат обработано: ${successCount}`,
+      status: 'success',
+      duration: 2600,
+    });
+  }, [
+    mcu,
+    provisionTargets,
+    toast,
+    wifiSettings?.port,
+    wifiSettings?.protocol,
+    wifiSettings?.timeoutMs,
+  ]);
+
+  const handleGenerateWifiIno = useCallback(async () => {
+    if (!mcu?.generateWifiIno) {
+      toast({
+        title: 'MCU API недоступен',
+        status: 'error',
+        duration: 2200,
+      });
+      return;
+    }
+
+    const result = await mcu.generateWifiIno({
+      ssid: provisionSsid,
+      password: provisionPassword,
+      deviceId: provisionDeviceId,
+    });
+
+    if (!result?.success) {
+      toast({
+        title: 'Генерация INO не выполнена',
+        description: String(result?.error || 'Неизвестная ошибка'),
+        status: 'error',
+        duration: 2800,
+      });
+      return;
+    }
+
+    toast({
+      title: 'INO сгенерирован',
+      description: String(result?.filePath || ''),
+      status: 'success',
+      duration: 3400,
+    });
+  }, [mcu, provisionDeviceId, provisionPassword, provisionSsid, toast]);
+
   const content = (
     <Stack spacing={compact ? 2 : 3}>
       {title ? (
@@ -425,14 +710,32 @@ function McuConnectionPanel({
 
       {typeof onChangeProtocolMode === 'function' ? (
         <FormControl maxW="360px">
-          <FormLabel>Протокол передачи</FormLabel>
+          <FormLabel>
+            {isWifiTransport
+              ? 'Протокол передачи (Wi-Fi)'
+              : 'Протокол передачи (USB)'}
+          </FormLabel>
           <Select
-            value={protocolMode}
+            value={displayedProtocolMode}
             onChange={(event) => onChangeProtocolMode(event.target.value)}
           >
-            <option value="json-frames-v1">JSON-кадры (прошивка JSON)</option>
-            <option value="rgb-frames-v1">RAW RGB-кадры (прошивка RGB)</option>
+            <option value="json-frames-v1">
+              {isWifiTransport
+                ? 'Wi-Fi JSON (HTTP, прошивка wemos_wifi_http_json)'
+                : 'JSON-кадры (прошивка JSON)'}
+            </option>
+            {!isWifiTransport ? (
+              <option value="rgb-frames-v1">
+                RAW RGB-кадры (прошивка RGB)
+              </option>
+            ) : null}
           </Select>
+          {isWifiTransport ? (
+            <Text fontSize="xs" color="slate.600" mt={1}>
+              Для Wi-Fi доступен только JSON-протокол. Используйте прошивку
+              `firmware/wemos_wifi_http_json`.
+            </Text>
+          ) : null}
         </FormControl>
       ) : null}
 
@@ -492,76 +795,206 @@ function McuConnectionPanel({
         </FormControl>
       ) : (
         <Stack spacing={2}>
-          <FormControl>
-            <FormLabel>Wi-Fi узлы (IP/host)</FormLabel>
-            <Textarea
-              value={String(wifiSettings?.targets || '')}
-              onChange={(event) => onChangeWifiTargets?.(event.target.value)}
-              minH="84px"
-              placeholder="192.168.1.101, 192.168.1.102&#10;192.168.1.103"
-            />
+          <FormControl maxW="320px">
+            <FormLabel>Режим Wi-Fi</FormLabel>
+            <Select
+              value={wifiUiMode}
+              onChange={(event) => setWifiUiMode(event.target.value)}
+            >
+              <option value="runtime">Рабочий режим</option>
+              <option value="provisioning">Первичная настройка Wi-Fi</option>
+            </Select>
           </FormControl>
-          <SimpleGrid columns={{ base: 1, md: 3 }} spacing={2}>
-            <FormControl>
-              <FormLabel fontSize="xs" mb={1}>
-                Протокол
-              </FormLabel>
-              <Select
-                value={String(wifiSettings?.protocol || 'http')}
-                onChange={(event) => onChangeWifiProtocol?.(event.target.value)}
+
+          {!isProvisioningMode ? (
+            <>
+              <FormControl>
+                <FormLabel>Wi-Fi узлы (IP/host)</FormLabel>
+                <Textarea
+                  value={String(wifiSettings?.targets || '')}
+                  onChange={(event) =>
+                    onChangeWifiTargets?.(event.target.value)
+                  }
+                  minH="84px"
+                  placeholder="192.168.1.101, 192.168.1.102&#10;192.168.1.103"
+                />
+                <HStack justifyContent="space-between" mt={2}>
+                  <Text fontSize="xs" color="slate.600">
+                    Поле заполняется автоматически при первом переходе в Wi-Fi
+                    режим.
+                  </Text>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    isLoading={Boolean(mcu.isDiscoveringWifiTargets)}
+                    onClick={() => handleDiscoverWifiTargets(false)}
+                  >
+                    Автозаполнить
+                  </Button>
+                </HStack>
+              </FormControl>
+              <SimpleGrid columns={{ base: 1, md: 3 }} spacing={2}>
+                <FormControl>
+                  <FormLabel fontSize="xs" mb={1}>
+                    Протокол
+                  </FormLabel>
+                  <Select
+                    value={String(wifiSettings?.protocol || 'http')}
+                    onChange={(event) =>
+                      onChangeWifiProtocol?.(event.target.value)
+                    }
+                  >
+                    <option value="http">http</option>
+                    <option value="https">https</option>
+                  </Select>
+                </FormControl>
+                <FormControl>
+                  <FormLabel fontSize="xs" mb={1}>
+                    Порт
+                  </FormLabel>
+                  <Input
+                    type="number"
+                    value={Number(wifiSettings?.port || 80)}
+                    onChange={(event) => onChangeWifiPort?.(event.target.value)}
+                  />
+                </FormControl>
+                <FormControl>
+                  <FormLabel fontSize="xs" mb={1}>
+                    Таймаут, мс
+                  </FormLabel>
+                  <Input
+                    type="number"
+                    value={Number(wifiSettings?.timeoutMs || 2500)}
+                    onChange={(event) =>
+                      onChangeWifiTimeoutMs?.(event.target.value)
+                    }
+                  />
+                </FormControl>
+              </SimpleGrid>
+              <SimpleGrid columns={{ base: 1, md: 2 }} spacing={2}>
+                <FormControl>
+                  <FormLabel fontSize="xs" mb={1}>
+                    Путь проверки
+                  </FormLabel>
+                  <Input
+                    value={String(wifiSettings?.connectPath || '/status')}
+                    onChange={(event) =>
+                      onChangeWifiConnectPath?.(event.target.value)
+                    }
+                  />
+                </FormControl>
+                <FormControl>
+                  <FormLabel fontSize="xs" mb={1}>
+                    Путь отправки
+                  </FormLabel>
+                  <Input
+                    value={String(wifiSettings?.sendPath || '/scenario')}
+                    onChange={(event) =>
+                      onChangeWifiSendPath?.(event.target.value)
+                    }
+                  />
+                </FormControl>
+              </SimpleGrid>
+              <Text fontSize="xs" color="slate.600">
+                Для Wi-Fi используйте прошивку из
+                `firmware/wemos_wifi_http_json`.
+              </Text>
+            </>
+          ) : (
+            <Stack spacing={2}>
+              <FormControl>
+                <FormLabel>Цели первичной настройки (IP/host)</FormLabel>
+                <Textarea
+                  value={provisionTargets}
+                  onChange={(event) => setProvisionTargets(event.target.value)}
+                  minH="70px"
+                  placeholder="192.168.4.1"
+                />
+              </FormControl>
+              <SimpleGrid columns={{ base: 1, md: 2 }} spacing={2}>
+                <FormControl>
+                  <FormLabel>SSID рабочей сети</FormLabel>
+                  <Input
+                    value={provisionSsid}
+                    onChange={(event) => setProvisionSsid(event.target.value)}
+                    placeholder="MyWifi24G"
+                  />
+                </FormControl>
+                <FormControl>
+                  <FormLabel>Пароль рабочей сети</FormLabel>
+                  <Input
+                    type="password"
+                    value={provisionPassword}
+                    onChange={(event) =>
+                      setProvisionPassword(event.target.value)
+                    }
+                    placeholder="password"
+                  />
+                </FormControl>
+              </SimpleGrid>
+              <FormControl maxW="320px">
+                <FormLabel>Device ID (опционально)</FormLabel>
+                <Input
+                  value={provisionDeviceId}
+                  onChange={(event) => setProvisionDeviceId(event.target.value)}
+                  placeholder="wemos-led-01"
+                />
+              </FormControl>
+              <Checkbox
+                isChecked={restartAfterProvision}
+                onChange={(event) =>
+                  setRestartAfterProvision(event.target.checked)
+                }
               >
-                <option value="http">http</option>
-                <option value="https">https</option>
-              </Select>
-            </FormControl>
-            <FormControl>
-              <FormLabel fontSize="xs" mb={1}>
-                Порт
-              </FormLabel>
-              <Input
-                type="number"
-                value={Number(wifiSettings?.port || 80)}
-                onChange={(event) => onChangeWifiPort?.(event.target.value)}
-              />
-            </FormControl>
-            <FormControl>
-              <FormLabel fontSize="xs" mb={1}>
-                Таймаут, мс
-              </FormLabel>
-              <Input
-                type="number"
-                value={Number(wifiSettings?.timeoutMs || 2500)}
-                onChange={(event) =>
-                  onChangeWifiTimeoutMs?.(event.target.value)
-                }
-              />
-            </FormControl>
-          </SimpleGrid>
-          <SimpleGrid columns={{ base: 1, md: 2 }} spacing={2}>
-            <FormControl>
-              <FormLabel fontSize="xs" mb={1}>
-                Путь проверки
-              </FormLabel>
-              <Input
-                value={String(wifiSettings?.connectPath || '/status')}
-                onChange={(event) =>
-                  onChangeWifiConnectPath?.(event.target.value)
-                }
-              />
-            </FormControl>
-            <FormControl>
-              <FormLabel fontSize="xs" mb={1}>
-                Путь отправки
-              </FormLabel>
-              <Input
-                value={String(wifiSettings?.sendPath || '/scenario')}
-                onChange={(event) => onChangeWifiSendPath?.(event.target.value)}
-              />
-            </FormControl>
-          </SimpleGrid>
-          <Text fontSize="xs" color="slate.600">
-            Для Wi-Fi используйте прошивку из `firmware/wemos_wifi_http_json`.
-          </Text>
+                Перезапустить плату после сохранения настроек
+              </Checkbox>
+              <HStack spacing={2} flexWrap="wrap">
+                <Button
+                  colorScheme="blue"
+                  isLoading={Boolean(mcu.isProvisioningWifi)}
+                  onClick={handleProvisionWifi}
+                >
+                  Применить настройки
+                </Button>
+                <Button
+                  variant="outline"
+                  isLoading={Boolean(mcu.isProvisioningWifi)}
+                  onClick={handleClearProvisioning}
+                >
+                  Очистить настройки
+                </Button>
+              </HStack>
+
+              <Text fontSize="xs" color="slate.600">
+                По умолчанию плата в AP-режиме первичной настройки обычно
+                доступна по `192.168.4.1`.
+              </Text>
+
+              <Box
+                borderWidth="1px"
+                borderColor="slate.200"
+                borderRadius="md"
+                p={2}
+              >
+                <Stack spacing={2}>
+                  <Text fontSize="sm" fontWeight="600">
+                    Генерация INO (первичная прошивка)
+                  </Text>
+                  <Text fontSize="xs" color="slate.600">
+                    Используются значения из полей выше: `SSID рабочей сети`,
+                    `Пароль рабочей сети`, `Device ID`.
+                  </Text>
+                  <Button
+                    variant="outline"
+                    isLoading={Boolean(mcu.isGeneratingWifiIno)}
+                    onClick={handleGenerateWifiIno}
+                  >
+                    Сгенерировать INO
+                  </Button>
+                </Stack>
+              </Box>
+            </Stack>
+          )}
         </Stack>
       )}
 
@@ -633,48 +1066,53 @@ function McuConnectionPanel({
         </Stack>
       ) : null}
 
-      <HStack spacing={2} flexWrap="wrap">
-        <Button
-          variant="outline"
-          isLoading={Boolean(mcu.isTestingLink)}
-          onClick={handleTestLink}
-        >
-          Проверить подключение
-        </Button>
-        {mcu.isConnected ? (
+      {!isProvisioningMode ? (
+        <HStack spacing={2} flexWrap="wrap">
           <Button
-            colorScheme="orange"
-            isLoading={mcu.isConnecting}
-            onClick={handleDisconnect}
+            variant="outline"
+            isLoading={Boolean(mcu.isTestingLink)}
+            onClick={handleTestLink}
           >
-            Отключить костюмы
+            Проверить подключение
           </Button>
-        ) : (
-          <>
-            <Button isLoading={mcu.isConnecting} onClick={handleConnect}>
-              {isWifiTransport
-                ? 'Подключить Wi-Fi узлы'
-                : 'Подключить выбранный порт'}
+          {mcu.isConnected ? (
+            <Button
+              colorScheme="orange"
+              isLoading={mcu.isConnecting}
+              onClick={handleDisconnect}
+            >
+              Отключить костюмы
             </Button>
-            {!isWifiTransport ? (
-              <Button
-                variant="outline"
-                isLoading={mcu.isConnecting}
-                onClick={handleConnectAllUsb}
-              >
-                Подключить все USB-платы
+          ) : (
+            <>
+              <Button isLoading={mcu.isConnecting} onClick={handleConnect}>
+                {isWifiTransport
+                  ? 'Подключить Wi-Fi узлы'
+                  : 'Подключить выбранный порт'}
               </Button>
-            ) : null}
-          </>
-        )}
-        <Text fontSize="sm" color={mcu.isConnected ? 'green.600' : 'slate.600'}>
-          {mcu.isConnected
-            ? `Транспорт: ${mcu.status.transport || '-'}`
-            : 'МК не подключен'}
-        </Text>
-      </HStack>
+              {!isWifiTransport ? (
+                <Button
+                  variant="outline"
+                  isLoading={mcu.isConnecting}
+                  onClick={handleConnectAllUsb}
+                >
+                  Подключить все USB-платы
+                </Button>
+              ) : null}
+            </>
+          )}
+          <Text
+            fontSize="sm"
+            color={mcu.isConnected ? 'green.600' : 'slate.600'}
+          >
+            {mcu.isConnected
+              ? `Транспорт: ${mcu.status.transport || '-'}`
+              : 'МК не подключен'}
+          </Text>
+        </HStack>
+      ) : null}
 
-      {typeof onChangeTestLedColor === 'function' ? (
+      {typeof onChangeTestLedColor === 'function' && !isProvisioningMode ? (
         <HStack spacing={2} alignItems="flex-end" flexWrap="wrap">
           <FormControl maxW="200px">
             <FormLabel fontSize="xs" mb={1}>

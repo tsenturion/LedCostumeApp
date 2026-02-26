@@ -2,6 +2,7 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
 #include <FastLED.h>
+#include <LittleFS.h>
 
 static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
@@ -20,7 +21,11 @@ static const uint8_t PIN_CHANNEL_5 = D1;
 
 static const uint16_t DEFAULT_FRAME_MS = 200;
 static const uint8_t DEFAULT_BRIGHTNESS_PERCENT = 60;
-static const uint32_t WIFI_RECONNECT_INTERVAL_MS = 5000;
+static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
+static const uint32_t WIFI_RETRY_INTERVAL_MS = 5000;
+
+static const char* WIFI_CONFIG_FILE_PATH = "/wifi_config.json";
+static const char* PROVISION_AP_PASSWORD = "ledcostume";
 
 CRGB strip1[LEDS_PER_CHANNEL];
 CRGB strip2[LEDS_PER_CHANNEL];
@@ -38,11 +43,19 @@ uint16_t channelLedCounts[CHANNEL_COUNT] = {
 
 ESP8266WebServer server(HTTP_PORT);
 
+bool littleFsReady = false;
+bool provisioningMode = false;
 bool streamPlayMode = false;
+
 uint16_t streamFrameMs = DEFAULT_FRAME_MS;
 uint32_t lastFrameAppliedAt = 0;
+uint32_t lastWifiRetryAt = 0;
 uint8_t currentBrightnessPercent = DEFAULT_BRIGHTNESS_PERCENT;
-uint32_t lastWifiReconnectAt = 0;
+
+String runtimeDeviceId = DEVICE_ID;
+String activeSsid = "";
+String activePassword = "";
+String provisionApSsid = "";
 
 uint8_t hexNibble(char c) {
   if (c >= '0' && c <= '9') {
@@ -85,6 +98,11 @@ int channelIndexByName(const String& channelName) {
     return -1;
   }
   return channelNumber - 1;
+}
+
+bool isTemplateWifiValue(const String& value) {
+  const String normalized = String(value);
+  return normalized.length() == 0 || normalized.startsWith("YOUR_WIFI_");
 }
 
 uint8_t normalizeBrightnessPercent(int rawPercent) {
@@ -175,17 +193,123 @@ void applyFrameDelayIfNeeded() {
   }
 }
 
+bool loadWifiConfigFromFs(String& ssidOut,
+                          String& passwordOut,
+                          String& deviceIdOut) {
+  if (!littleFsReady || !LittleFS.exists(WIFI_CONFIG_FILE_PATH)) {
+    return false;
+  }
+
+  File configFile = LittleFS.open(WIFI_CONFIG_FILE_PATH, "r");
+  if (!configFile) {
+    return false;
+  }
+
+  DynamicJsonDocument doc(768);
+  const DeserializationError error = deserializeJson(doc, configFile);
+  configFile.close();
+  if (error) {
+    return false;
+  }
+
+  ssidOut = String(doc["ssid"] | "");
+  passwordOut = String(doc["password"] | "");
+  deviceIdOut = String(doc["deviceId"] | DEVICE_ID);
+  ssidOut.trim();
+  passwordOut.trim();
+  deviceIdOut.trim();
+
+  if (ssidOut.length() == 0) {
+    return false;
+  }
+
+  if (deviceIdOut.length() == 0) {
+    deviceIdOut = DEVICE_ID;
+  }
+
+  return true;
+}
+
+bool saveWifiConfigToFs(const String& ssid,
+                        const String& password,
+                        const String& deviceId) {
+  if (!littleFsReady) {
+    return false;
+  }
+
+  File configFile = LittleFS.open(WIFI_CONFIG_FILE_PATH, "w");
+  if (!configFile) {
+    return false;
+  }
+
+  DynamicJsonDocument doc(768);
+  doc["ssid"] = ssid;
+  doc["password"] = password;
+  doc["deviceId"] = deviceId;
+
+  const size_t bytesWritten = serializeJson(doc, configFile);
+  configFile.close();
+  return bytesWritten > 0;
+}
+
+void clearWifiConfigFromFs() {
+  if (!littleFsReady) {
+    return;
+  }
+  if (LittleFS.exists(WIFI_CONFIG_FILE_PATH)) {
+    LittleFS.remove(WIFI_CONFIG_FILE_PATH);
+  }
+}
+
+bool connectToWifiStation(const String& ssid,
+                          const String& password,
+                          uint32_t timeoutMs) {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid.c_str(), password.c_str());
+
+  const uint32_t startedAt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startedAt < timeoutMs) {
+    delay(250);
+  }
+
+  return WiFi.status() == WL_CONNECTED;
+}
+
+void startProvisioningApMode() {
+  String chipId = String(ESP.getChipId(), HEX);
+  chipId.toUpperCase();
+  provisionApSsid = String("WEMOS-PROV-") + chipId;
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(provisionApSsid.c_str(), PROVISION_AP_PASSWORD);
+  provisioningMode = true;
+}
+
+void stopProvisioningApMode() {
+  WiFi.softAPdisconnect(true);
+  provisioningMode = false;
+}
+
+void setRuntimeIdentity(const String& deviceId) {
+  const String normalized = String(deviceId);
+  runtimeDeviceId = normalized.length() > 0 ? normalized : String(DEVICE_ID);
+}
+
 void sendJsonResponse(bool ok,
                       const String& type,
                       const String& message,
                       int statusCode,
                       int frameIndex = -1) {
-  StaticJsonDocument<384> responseDoc;
+  DynamicJsonDocument responseDoc(768);
   responseDoc["ok"] = ok;
-  responseDoc["deviceId"] = DEVICE_ID;
   responseDoc["type"] = type;
   responseDoc["message"] = message;
-  responseDoc["ip"] = WiFi.localIP().toString();
+  responseDoc["deviceId"] = runtimeDeviceId;
+  responseDoc["mode"] = provisioningMode ? "provisioning" : "runtime";
+  responseDoc["staConnected"] = WiFi.status() == WL_CONNECTED;
+  responseDoc["staIp"] = WiFi.localIP().toString();
+  responseDoc["apSsid"] = provisionApSsid;
+  responseDoc["apIp"] = WiFi.softAPIP().toString();
   responseDoc["brightnessPercent"] = currentBrightnessPercent;
   if (frameIndex >= 0) {
     responseDoc["index"] = frameIndex;
@@ -206,20 +330,17 @@ void handleStart(JsonDocument& doc) {
   }
 
   applyBrightnessFromJson(doc);
-  JsonObject channelCounts = doc["channelLedCounts"];
-  applyChannelLedCounts(channelCounts);
-
+  applyChannelLedCounts(doc["channelLedCounts"]);
   setAllLedsColor(CRGB::Black);
   FastLED.show();
   lastFrameAppliedAt = millis();
-
   sendJsonResponse(true, "start", "Готово", 200);
 }
 
 void handleFrame(JsonDocument& doc) {
   JsonObject channels = doc["channels"];
   if (channels.isNull()) {
-    sendJsonResponse(false, "frame", "Отсутствует поле channels", 400);
+    sendJsonResponse(false, "frame", "Отсутствует channels", 400);
     return;
   }
 
@@ -241,13 +362,19 @@ void handleEnd() {
 void handleTestLed(JsonDocument& doc) {
   applyBrightnessFromJson(doc);
   const String colorHex = String(doc["color"] | "FF5500");
-  const CRGB color = parseHexColor(colorHex);
-  setAllLedsColor(color);
+  setAllLedsColor(parseHexColor(colorHex));
   FastLED.show();
   sendJsonResponse(true, "test-led", "Цвет применен", 200);
 }
 
 void handleFullScenario(JsonDocument& doc) {
+  JsonArray framesArray = doc["frames"].as<JsonArray>();
+  if (framesArray.isNull() || framesArray.size() == 0) {
+    sendJsonResponse(false, "scenario", "В payload нет frames", 400);
+    return;
+  }
+
+  applyBrightnessFromJson(doc);
   const String mode = String(doc["mode"] | "upload");
   streamPlayMode = mode == "play";
   streamFrameMs =
@@ -255,16 +382,7 @@ void handleFullScenario(JsonDocument& doc) {
   if (streamFrameMs == 0) {
     streamFrameMs = DEFAULT_FRAME_MS;
   }
-
-  applyBrightnessFromJson(doc);
-  JsonObject channelCounts = doc["channelLedCounts"];
-  applyChannelLedCounts(channelCounts);
-
-  JsonArray framesArray = doc["frames"].as<JsonArray>();
-  if (framesArray.isNull() || framesArray.size() == 0) {
-    sendJsonResponse(false, "scenario", "В payload нет frames", 400);
-    return;
-  }
+  applyChannelLedCounts(doc["channelLedCounts"]);
 
   setAllLedsColor(CRGB::Black);
   FastLED.show();
@@ -286,23 +404,138 @@ void handleFullScenario(JsonDocument& doc) {
   sendJsonResponse(true, "scenario", "Сценарий применен", 200);
 }
 
+void handleStatusGet() {
+  DynamicJsonDocument statusDoc(1024);
+  statusDoc["ok"] = true;
+  statusDoc["deviceId"] = runtimeDeviceId;
+  statusDoc["mode"] = provisioningMode ? "provisioning" : "runtime";
+  statusDoc["staConnected"] = WiFi.status() == WL_CONNECTED;
+  statusDoc["staSsid"] = WiFi.SSID();
+  statusDoc["staIp"] = WiFi.localIP().toString();
+  statusDoc["apSsid"] = provisionApSsid;
+  statusDoc["apIp"] = WiFi.softAPIP().toString();
+  statusDoc["rssi"] = WiFi.RSSI();
+  statusDoc["uptimeMs"] = millis();
+  statusDoc["freeHeap"] = ESP.getFreeHeap();
+  statusDoc["brightnessPercent"] = currentBrightnessPercent;
+  statusDoc["configStored"] =
+    littleFsReady && LittleFS.exists(WIFI_CONFIG_FILE_PATH);
+
+  String responseBody;
+  serializeJson(statusDoc, responseBody);
+  server.send(200, "application/json; charset=utf-8", responseBody);
+}
+
+void handleProvisionStatusGet() {
+  handleStatusGet();
+}
+
+void handleProvisionConfigPost() {
+  if (!server.hasArg("plain")) {
+    sendJsonResponse(false, "provision", "Пустой HTTP body", 400);
+    return;
+  }
+
+  DynamicJsonDocument doc(1024);
+  const DeserializationError error = deserializeJson(doc, server.arg("plain"));
+  if (error) {
+    sendJsonResponse(false,
+                     "provision",
+                     String("json parse error: ") + error.c_str(),
+                     400);
+    return;
+  }
+
+  String nextSsid = String(doc["ssid"] | "");
+  String nextPassword = String(doc["password"] | "");
+  String nextDeviceId = String(doc["deviceId"] | runtimeDeviceId);
+  const bool applyNow = doc["applyNow"] | true;
+
+  nextSsid.trim();
+  nextPassword.trim();
+  nextDeviceId.trim();
+
+  if (nextSsid.length() == 0) {
+    sendJsonResponse(false, "provision", "SSID обязателен", 400);
+    return;
+  }
+
+  if (nextDeviceId.length() == 0) {
+    nextDeviceId = runtimeDeviceId;
+  }
+
+  const bool saved = saveWifiConfigToFs(nextSsid, nextPassword, nextDeviceId);
+  if (!saved) {
+    sendJsonResponse(false,
+                     "provision",
+                     "Не удалось сохранить конфиг Wi-Fi",
+                     500);
+    return;
+  }
+
+  activeSsid = nextSsid;
+  activePassword = nextPassword;
+  setRuntimeIdentity(nextDeviceId);
+
+  bool connected = WiFi.status() == WL_CONNECTED;
+  if (applyNow) {
+    connected =
+      connectToWifiStation(activeSsid, activePassword, WIFI_CONNECT_TIMEOUT_MS);
+    if (connected) {
+      stopProvisioningApMode();
+    } else {
+      startProvisioningApMode();
+    }
+  }
+
+  sendJsonResponse(
+    true,
+    "provision",
+    connected ? "Wi-Fi конфиг сохранен и подключен"
+              : "Wi-Fi конфиг сохранен. Плата в режиме первичной настройки",
+    200);
+}
+
+void handleProvisionClearPost() {
+  clearWifiConfigFromFs();
+  activeSsid = "";
+  activePassword = "";
+  streamPlayMode = false;
+  streamFrameMs = DEFAULT_FRAME_MS;
+  setAllLedsColor(CRGB::Black);
+  FastLED.show();
+  startProvisioningApMode();
+  sendJsonResponse(true, "provision-clear", "Конфиг очищен", 200);
+}
+
+void handleProvisionRestartPost() {
+  sendJsonResponse(true, "provision-restart", "Перезапуск", 200);
+  delay(300);
+  ESP.restart();
+}
+
 void handleScenarioPost() {
   if (!server.hasArg("plain")) {
     sendJsonResponse(false, "scenario", "Пустой HTTP body", 400);
     return;
   }
 
-  const String body = server.arg("plain");
-  if (body.length() == 0) {
-    sendJsonResponse(false, "scenario", "Пустой payload", 400);
+  if (WiFi.status() != WL_CONNECTED) {
+    sendJsonResponse(false,
+                     "scenario",
+                     "МК не подключен к рабочей Wi-Fi сети",
+                     503);
     return;
   }
 
-  DynamicJsonDocument doc(16384);
-  DeserializationError parseError = deserializeJson(doc, body);
+  DynamicJsonDocument doc(12288);
+  const String body = server.arg("plain");
+  const DeserializationError parseError = deserializeJson(doc, body);
   if (parseError) {
-    const String parseErrorText = String("json parse error: ") + parseError.c_str();
-    sendJsonResponse(false, "scenario", parseErrorText, 400);
+    sendJsonResponse(false,
+                     "scenario",
+                     String("json parse error: ") + parseError.c_str(),
+                     400);
     return;
   }
 
@@ -324,6 +557,10 @@ void handleScenarioPost() {
       handleTestLed(doc);
       return;
     }
+    if (type == "ping") {
+      sendJsonResponse(true, "pong", "pong", 200);
+      return;
+    }
 
     sendJsonResponse(false,
                      "scenario",
@@ -343,55 +580,32 @@ void handleScenarioPost() {
                    400);
 }
 
-void handleStatusGet() {
-  StaticJsonDocument<512> statusDoc;
-  statusDoc["ok"] = true;
-  statusDoc["deviceId"] = DEVICE_ID;
-  statusDoc["connected"] = WiFi.status() == WL_CONNECTED;
-  statusDoc["ip"] = WiFi.localIP().toString();
-  statusDoc["ssid"] = WiFi.SSID();
-  statusDoc["rssi"] = WiFi.RSSI();
-  statusDoc["uptimeMs"] = millis();
-  statusDoc["freeHeap"] = ESP.getFreeHeap();
-  statusDoc["frameMs"] = streamFrameMs;
-  statusDoc["playMode"] = streamPlayMode;
-  statusDoc["brightnessPercent"] = currentBrightnessPercent;
-
-  String responseBody;
-  serializeJson(statusDoc, responseBody);
-  server.send(200, "application/json; charset=utf-8", responseBody);
-}
-
 void handleNotFound() {
   sendJsonResponse(false, "http", "Маршрут не найден", 404);
 }
 
-void connectWifiBlocking() {
-  WiFi.mode(WIFI_STA);
-  WiFi.hostname(DEVICE_ID);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  const uint32_t startedAt = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - startedAt < 30000) {
-    delay(300);
+void ensureWifiRuntimeReconnect() {
+  if (activeSsid.length() == 0 || provisioningMode) {
+    return;
   }
-}
-
-void ensureWifiConnected() {
   if (WiFi.status() == WL_CONNECTED) {
     return;
   }
-  if (millis() - lastWifiReconnectAt < WIFI_RECONNECT_INTERVAL_MS) {
+  if (millis() - lastWifiRetryAt < WIFI_RETRY_INTERVAL_MS) {
     return;
   }
-  lastWifiReconnectAt = millis();
-  WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastWifiRetryAt = millis();
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(activeSsid.c_str(), activePassword.c_str());
 }
 
 void setupHttpServer() {
   server.on("/status", HTTP_GET, handleStatusGet);
   server.on("/scenario", HTTP_POST, handleScenarioPost);
+  server.on("/provision/status", HTTP_GET, handleProvisionStatusGet);
+  server.on("/provision/config", HTTP_POST, handleProvisionConfigPost);
+  server.on("/provision/clear", HTTP_POST, handleProvisionClearPost);
+  server.on("/provision/restart", HTTP_POST, handleProvisionRestartPost);
   server.onNotFound(handleNotFound);
   server.begin();
 }
@@ -404,16 +618,49 @@ void setup() {
   FastLED.addLeds<WS2812B, PIN_CHANNEL_3, GRB>(strip3, LEDS_PER_CHANNEL);
   FastLED.addLeds<WS2812B, PIN_CHANNEL_4, GRB>(strip4, LEDS_PER_CHANNEL);
   FastLED.addLeds<WS2812B, PIN_CHANNEL_5, GRB>(strip5, LEDS_PER_CHANNEL);
-
   applyBrightnessPercent(DEFAULT_BRIGHTNESS_PERCENT);
   setAllLedsColor(CRGB::Black);
   FastLED.show();
 
-  connectWifiBlocking();
+  littleFsReady = LittleFS.begin();
+
+  String fsSsid;
+  String fsPassword;
+  String fsDeviceId;
+  const bool hasFsConfig =
+    loadWifiConfigFromFs(fsSsid, fsPassword, fsDeviceId);
+  const bool hasCompiledDefaults = !isTemplateWifiValue(String(WIFI_SSID));
+
+  if (hasFsConfig) {
+    activeSsid = fsSsid;
+    activePassword = fsPassword;
+    setRuntimeIdentity(fsDeviceId);
+  } else if (hasCompiledDefaults) {
+    activeSsid = String(WIFI_SSID);
+    activePassword = String(WIFI_PASSWORD);
+    setRuntimeIdentity(String(DEVICE_ID));
+  } else {
+    activeSsid = "";
+    activePassword = "";
+    setRuntimeIdentity(String(DEVICE_ID));
+  }
+
+  bool connected = false;
+  if (activeSsid.length() > 0) {
+    connected =
+      connectToWifiStation(activeSsid, activePassword, WIFI_CONNECT_TIMEOUT_MS);
+  }
+
+  if (connected) {
+    provisioningMode = false;
+  } else {
+    startProvisioningApMode();
+  }
+
   setupHttpServer();
 }
 
 void loop() {
   server.handleClient();
-  ensureWifiConnected();
+  ensureWifiRuntimeReconnect();
 }

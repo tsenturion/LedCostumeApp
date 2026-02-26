@@ -47,6 +47,7 @@ const APP_DATA_DIRS = {
   scenarios: pathlib.resolve('data/scenarios'),
   archives: pathlib.resolve('data/archives'),
   deviceOutbox: pathlib.resolve('data/device_outbox'),
+  firmwareProfiles: pathlib.resolve('data/firmware_profiles'),
   logs: pathlib.resolve('data/logs'),
 };
 
@@ -61,6 +62,9 @@ const DEFAULT_WIFI_PORT = 80;
 const DEFAULT_WIFI_CONNECT_PATH = '/status';
 const DEFAULT_WIFI_SEND_PATH = '/scenario';
 const DEFAULT_WIFI_TIMEOUT_MS = 2500;
+const DEFAULT_WIFI_DISCOVERY_TIMEOUT_MS = 220;
+const DEFAULT_WIFI_DISCOVERY_MAX_HOSTS = 512;
+const DEFAULT_WIFI_DISCOVERY_CONCURRENCY = 48;
 const LED_FRAME_MS = 200;
 const LED_FPS = 5;
 const WEMOS_BOARD_PROFILE = 'wemos-d1-mini-esp8266';
@@ -102,6 +106,16 @@ const MCU_STATE_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_state.json');
 const MCU_LOG_ROTATE_BYTES = 8 * 1024 * 1024;
 const CH340_DRIVER_EXECUTABLE_PATH = pathlib.resolve(
   'tools/drivers/ch340/CH341SER.EXE',
+);
+const WIFI_PROVISION_CONFIG_PATH = '/provision/config';
+const WIFI_PROVISION_CLEAR_PATH = '/provision/clear';
+const WIFI_PROVISION_RESTART_PATH = '/provision/restart';
+const WIFI_FIRMWARE_TEMPLATE_PATH = pathlib.resolve(
+  'firmware/wemos_wifi_http_json/wemos_wifi_http_json.ino',
+);
+const WIFI_FIRMWARE_GENERATED_DIR = pathlib.join(
+  APP_DATA_DIRS.firmwareProfiles,
+  'wemos_wifi_http_json_generated',
 );
 const DEFAULT_LED_BRIGHTNESS_PERCENT = 60;
 
@@ -281,6 +295,22 @@ const splitWifiTargets = (rawTargets: unknown) => {
     .filter((entry) => entry.length > 0);
 };
 
+const IPV4_HOST_REGEX =
+  /^(25[0-5]|2[0-4]\d|1?\d{1,2})(\.(25[0-5]|2[0-4]\d|1?\d{1,2})){3}$/;
+
+const isIpv4Host = (rawHost: unknown) => {
+  const normalized = String(rawHost || '').trim();
+  return IPV4_HOST_REGEX.test(normalized);
+};
+
+const tryParseJsonText = (rawText: unknown) => {
+  try {
+    return JSON.parse(String(rawText || ''));
+  } catch (_error) {
+    return null;
+  }
+};
+
 const parseWifiTargetHostPort = (target: string, fallbackPort: number) => {
   const directUrlMatch = /^https?:\/\//i.test(target);
   if (directUrlMatch) {
@@ -316,6 +346,110 @@ const parseWifiTargetHostPort = (target: string, fallbackPort: number) => {
     host: String(target || '').trim(),
     port: fallbackPort,
   };
+};
+
+const parseProvisionRuntimeIp = (rawResponseText: unknown) => {
+  const parsed = tryParseJsonText(rawResponseText);
+  if (!parsed || typeof parsed !== 'object') {
+    return '';
+  }
+
+  const runtimeIpCandidates = [
+    (parsed as any).staIp,
+    (parsed as any).ip,
+    (parsed as any).runtimeIp,
+  ];
+  const candidate = runtimeIpCandidates
+    .map((entry) => String(entry || '').trim())
+    .find((entry) => isIpv4Host(entry) && entry !== '0.0.0.0');
+
+  return candidate || '';
+};
+
+const listLocalIpv4NetworkSegments = () => {
+  const interfacesMap = os.networkInterfaces();
+  const uniqueSegments = new Map<string, Set<number>>();
+
+  Object.values(interfacesMap).forEach((entries) => {
+    (entries || []).forEach((entry) => {
+      const family = String((entry as any)?.family || '').toLowerCase();
+      const isIpv4Family = family === 'ipv4' || family === '4';
+      if (!isIpv4Family || Boolean(entry?.internal)) {
+        return;
+      }
+
+      const address = String((entry as any)?.address || '').trim();
+      if (!isIpv4Host(address) || address.startsWith('169.254.')) {
+        return;
+      }
+
+      const octets = address.split('.').map((chunk) => Number(chunk));
+      if (
+        octets.length !== 4 ||
+        octets.some((chunk) => !Number.isFinite(chunk))
+      ) {
+        return;
+      }
+
+      const segment = `${octets[0]}.${octets[1]}.${octets[2]}`;
+      if (!uniqueSegments.has(segment)) {
+        uniqueSegments.set(segment, new Set<number>());
+      }
+      uniqueSegments.get(segment)?.add(octets[3]);
+    });
+  });
+
+  return Array.from(uniqueSegments.entries()).map(([segment, ownHosts]) => ({
+    segment,
+    ownHosts,
+  }));
+};
+
+const buildWifiDiscoveryCandidates = ({
+  rawTargets,
+  fallbackPort,
+  maxHosts,
+}: {
+  rawTargets: unknown;
+  fallbackPort: number;
+  maxHosts: number;
+}) => {
+  const candidates: { host: string; source: string }[] = [];
+  const seenHosts = new Set<string>();
+  const safeMaxHosts = Math.max(1, maxHosts);
+
+  const pushHost = (host: string, source: string) => {
+    const normalizedHost = String(host || '').trim();
+    if (!isIpv4Host(normalizedHost) || seenHosts.has(normalizedHost)) {
+      return;
+    }
+    seenHosts.add(normalizedHost);
+    candidates.push({
+      host: normalizedHost,
+      source,
+    });
+  };
+
+  splitWifiTargets(rawTargets).forEach((rawTarget) => {
+    const parsed = parseWifiTargetHostPort(rawTarget, fallbackPort);
+    if (parsed?.host) {
+      pushHost(parsed.host, 'settings');
+    }
+  });
+
+  const localSegments = listLocalIpv4NetworkSegments();
+  localSegments.forEach(({ segment, ownHosts }) => {
+    for (let hostTail = 1; hostTail <= 254; hostTail += 1) {
+      if (!ownHosts.has(hostTail)) {
+        pushHost(`${segment}.${hostTail}`, 'local-subnet');
+      }
+      if (candidates.length >= safeMaxHosts) {
+        break;
+      }
+    }
+  });
+
+  return candidates.slice(0, safeMaxHosts);
 };
 
 const normalizeWifiConfig = (rawWifi: any): McuWifiConfig => {
@@ -577,6 +711,41 @@ const mapSequential = async <TInput, TResult>(
     },
     Promise.resolve([] as TResult[]),
   );
+};
+
+const mapWithConcurrency = async <TInput, TResult>({
+  items,
+  concurrency,
+  mapper,
+}: {
+  items: TInput[];
+  concurrency: number;
+  mapper: (item: TInput, index: number) => Promise<TResult>;
+}) => {
+  if (!items.length) {
+    return [] as TResult[];
+  }
+
+  const results = new Array<TResult>(items.length);
+  const workersCount = Math.max(1, Math.min(concurrency, items.length));
+  let currentIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    const index = currentIndex;
+    currentIndex += 1;
+    if (index >= items.length) {
+      return;
+    }
+
+    results[index] = await mapper(items[index], index);
+    await runWorker();
+  };
+
+  await Promise.all(
+    Array.from({ length: workersCount }, async () => runWorker()),
+  );
+
+  return results;
 };
 
 const mapByUsbDispatchMode = async <TInput, TResult>({
@@ -1494,6 +1663,61 @@ const probeWifiTarget = async (
   };
 };
 
+const probeWifiHostForDiscovery = async ({
+  protocol,
+  host,
+  port,
+  connectPath,
+  timeoutMs,
+}: {
+  protocol: McuWifiProtocol;
+  host: string;
+  port: number;
+  connectPath: string;
+  timeoutMs: number;
+}) => {
+  const connectUrl = `${protocol}://${host}:${port}${connectPath}`;
+  const startedAt = Date.now();
+  const response = await runHttpRequest({
+    url: connectUrl,
+    method: 'GET',
+    timeoutMs,
+  });
+  const elapsedMs = Date.now() - startedAt;
+  const responseText = String(response.response || '');
+  const responseJson = tryParseJsonText(responseText);
+  const statusCode = Number(response.statusCode || 0);
+  const isHttpOk = statusCode >= 200 && statusCode < 300;
+  const hasExpectedShape =
+    Boolean(responseJson) &&
+    typeof responseJson === 'object' &&
+    ((responseJson as any).ok === true ||
+      isValidPath((responseJson as any).deviceId) ||
+      isValidPath((responseJson as any).type) ||
+      typeof (responseJson as any).brightnessPercent !== 'undefined');
+  const runtimeIp = parseProvisionRuntimeIp(responseText);
+  const discoveredHost = runtimeIp || host;
+  const success = isHttpOk && hasExpectedShape && isIpv4Host(discoveredHost);
+
+  return {
+    success,
+    host: discoveredHost,
+    ip: discoveredHost,
+    runtimeIp,
+    statusCode,
+    elapsedMs,
+    deviceId: isValidPath((responseJson as any)?.deviceId)
+      ? String((responseJson as any).deviceId)
+      : '',
+    mode: isValidPath((responseJson as any)?.mode)
+      ? String((responseJson as any).mode)
+      : '',
+    responsePreview: responseText.slice(0, 180),
+    error: String(response.error || ''),
+    connectUrl,
+  };
+};
+
 const transmitPayloadToWifiTarget = async ({
   target,
   payloadText,
@@ -1711,6 +1935,59 @@ const transmitJsonStreamToWifiTarget = async ({
     bytesWritten: totalSentBytes,
     bytesRead: totalRxBytes,
   };
+};
+
+const normalizeFirmwareCStrValue = (rawValue: unknown, fallbackValue = '') => {
+  return String(rawValue ?? fallbackValue)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .trim();
+};
+
+const replaceFirmwareConstantLine = ({
+  source,
+  constantName,
+  value,
+}: {
+  source: string;
+  constantName: string;
+  value: string;
+}) => {
+  const constantRegex = new RegExp(
+    `static\\s+const\\s+char\\*\\s+${constantName}\\s*=\\s*".*?";`,
+  );
+  const replacement = `static const char* ${constantName} = "${value}";`;
+  if (constantRegex.test(source)) {
+    return source.replace(constantRegex, replacement);
+  }
+
+  return `${source}\n${replacement}\n`;
+};
+
+const buildProvisioningTargetUrls = ({
+  rawTargets,
+  protocol,
+  port,
+  path,
+}: {
+  rawTargets: unknown;
+  protocol: McuWifiProtocol;
+  port: number;
+  path: string;
+}) => {
+  const uniqueUrls = new Set<string>();
+  const normalizedTargets = splitWifiTargets(rawTargets);
+  normalizedTargets.forEach((targetEntry) => {
+    const parsedTarget = parseWifiTargetHostPort(targetEntry, port);
+    if (!parsedTarget?.host) {
+      return;
+    }
+    uniqueUrls.add(
+      `${protocol}://${parsedTarget.host}:${parsedTarget.port}${path}`,
+    );
+  });
+
+  return Array.from(uniqueUrls);
 };
 
 const normalizeWemosPinName = (rawPin: unknown, fallbackPin: string) => {
@@ -3272,6 +3549,374 @@ ipcMain.handle('mcu:launch-ch340-driver', async () => {
   };
 });
 
+ipcMain.handle('mcu:generate-wifi-ino', async (event, payload) => {
+  try {
+    ensureDataDirectories();
+    ensureDirectory(WIFI_FIRMWARE_GENERATED_DIR);
+
+    if (!fs.existsSync(WIFI_FIRMWARE_TEMPLATE_PATH)) {
+      return {
+        success: false,
+        error: `Файл шаблона не найден: ${WIFI_FIRMWARE_TEMPLATE_PATH}`,
+      };
+    }
+
+    const sourceCode = fs.readFileSync(WIFI_FIRMWARE_TEMPLATE_PATH, 'utf8');
+    const normalizedSsid = normalizeFirmwareCStrValue(
+      payload?.ssid,
+      'YOUR_WIFI_SSID',
+    );
+    const normalizedPassword = normalizeFirmwareCStrValue(
+      payload?.password,
+      'YOUR_WIFI_PASSWORD',
+    );
+    const normalizedDeviceId = normalizeFirmwareCStrValue(
+      payload?.deviceId,
+      'wemos-led-01',
+    );
+
+    const withSsid = replaceFirmwareConstantLine({
+      source: sourceCode,
+      constantName: 'WIFI_SSID',
+      value: normalizedSsid,
+    });
+    const withPassword = replaceFirmwareConstantLine({
+      source: withSsid,
+      constantName: 'WIFI_PASSWORD',
+      value: normalizedPassword,
+    });
+    const withDeviceId = replaceFirmwareConstantLine({
+      source: withPassword,
+      constantName: 'DEVICE_ID',
+      value: normalizedDeviceId,
+    });
+
+    const outputPath = pathlib.join(
+      WIFI_FIRMWARE_GENERATED_DIR,
+      'wemos_wifi_http_json_generated.ino',
+    );
+    fs.writeFileSync(outputPath, withDeviceId, 'utf8');
+
+    writeMcuLog('mcu.wifi.firmware.generated', {
+      templatePath: WIFI_FIRMWARE_TEMPLATE_PATH,
+      outputPath,
+      ssid: normalizedSsid,
+      deviceId: normalizedDeviceId,
+    });
+
+    return {
+      success: true,
+      filePath: outputPath,
+      templatePath: WIFI_FIRMWARE_TEMPLATE_PATH,
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: String(error?.message || 'Не удалось сгенерировать INO'),
+    };
+  }
+});
+
+ipcMain.handle('mcu:provision-wifi', async (event, payload) => {
+  const protocol = normalizeWifiProtocol(payload?.protocol);
+  const defaultPort = protocol === 'https' ? 443 : DEFAULT_WIFI_PORT;
+  const port = resolvePositiveInteger(payload?.port, defaultPort);
+  const timeoutMs = resolvePositiveInteger(
+    payload?.timeoutMs,
+    DEFAULT_WIFI_TIMEOUT_MS,
+    200,
+  );
+  const targetUrls = buildProvisioningTargetUrls({
+    rawTargets: payload?.targets,
+    protocol,
+    port,
+    path: WIFI_PROVISION_CONFIG_PATH,
+  });
+  const normalizedSsid = String(payload?.ssid || '').trim();
+  const normalizedPassword = String(payload?.password || '').trim();
+  const normalizedDeviceId = String(payload?.deviceId || '').trim();
+  const restartAfterSave = Boolean(payload?.restartAfterSave);
+
+  if (!targetUrls.length) {
+    return {
+      success: false,
+      error: 'Не заданы цели первичной настройки (IP/host)',
+    };
+  }
+
+  if (!normalizedSsid) {
+    return {
+      success: false,
+      error: 'SSID обязателен для первичной настройки',
+    };
+  }
+
+  writeMcuLog('mcu.wifi.provision.request', {
+    targets: targetUrls,
+    protocol,
+    port,
+    timeoutMs,
+    ssid: normalizedSsid,
+    deviceId: normalizedDeviceId,
+    restartAfterSave,
+  });
+
+  const results = await Promise.all(
+    targetUrls.map(async (targetUrl) => {
+      const configureResponse = await runHttpRequest({
+        url: targetUrl,
+        method: 'POST',
+        timeoutMs,
+        bodyText: JSON.stringify({
+          ssid: normalizedSsid,
+          password: normalizedPassword,
+          deviceId: normalizedDeviceId,
+          applyNow: true,
+        }),
+      });
+
+      let restartResponse: McuTransferResult | null = null;
+      if (
+        restartAfterSave &&
+        Number(configureResponse.statusCode || 0) >= 200 &&
+        Number(configureResponse.statusCode || 0) < 300
+      ) {
+        const restartUrl = targetUrl.replace(
+          WIFI_PROVISION_CONFIG_PATH,
+          WIFI_PROVISION_RESTART_PATH,
+        );
+        restartResponse = await runHttpRequest({
+          url: restartUrl,
+          method: 'POST',
+          timeoutMs,
+          bodyText: JSON.stringify({ reason: 'app-provisioning' }),
+        });
+      }
+
+      const isSuccess =
+        Number(configureResponse.statusCode || 0) >= 200 &&
+        Number(configureResponse.statusCode || 0) < 300;
+
+      return {
+        targetUrl,
+        success: isSuccess,
+        statusCode: Number(configureResponse.statusCode || 0),
+        response: String(configureResponse.response || ''),
+        error: String(configureResponse.error || ''),
+        restartStatusCode: Number(restartResponse?.statusCode || 0),
+      };
+    }),
+  );
+
+  const successfulTargets = results
+    .filter((entry) => entry.success)
+    .map((entry) => entry.targetUrl);
+  const runtimeTargets = Array.from(
+    new Set(
+      results
+        .map((entry) => parseProvisionRuntimeIp(entry.response))
+        .filter((entry) => isIpv4Host(entry)),
+    ),
+  );
+  const failedTargets = results
+    .filter((entry) => !entry.success)
+    .map((entry) => ({
+      targetUrl: entry.targetUrl,
+      error: entry.error || `HTTP ${entry.statusCode}`,
+    }));
+
+  writeMcuLog(
+    'mcu.wifi.provision.result',
+    {
+      targets: targetUrls,
+      successfulTargets,
+      runtimeTargets,
+      failedTargets,
+      restartAfterSave,
+    },
+    failedTargets.length > 0 ? 'warn' : 'info',
+  );
+
+  return {
+    success: successfulTargets.length > 0,
+    successfulTargets,
+    runtimeTargets,
+    failedTargets,
+    results,
+  };
+});
+
+ipcMain.handle('mcu:provision-clear', async (event, payload) => {
+  const protocol = normalizeWifiProtocol(payload?.protocol);
+  const defaultPort = protocol === 'https' ? 443 : DEFAULT_WIFI_PORT;
+  const port = resolvePositiveInteger(payload?.port, defaultPort);
+  const timeoutMs = resolvePositiveInteger(
+    payload?.timeoutMs,
+    DEFAULT_WIFI_TIMEOUT_MS,
+    200,
+  );
+  const targetUrls = buildProvisioningTargetUrls({
+    rawTargets: payload?.targets,
+    protocol,
+    port,
+    path: WIFI_PROVISION_CLEAR_PATH,
+  });
+
+  if (!targetUrls.length) {
+    return {
+      success: false,
+      error: 'Не заданы цели первичной настройки (IP/host)',
+    };
+  }
+
+  const results = await Promise.all(
+    targetUrls.map(async (targetUrl) => {
+      const clearResponse = await runHttpRequest({
+        url: targetUrl,
+        method: 'POST',
+        timeoutMs,
+        bodyText: JSON.stringify({ clear: true }),
+      });
+      const success =
+        Number(clearResponse.statusCode || 0) >= 200 &&
+        Number(clearResponse.statusCode || 0) < 300;
+      return {
+        targetUrl,
+        success,
+        statusCode: Number(clearResponse.statusCode || 0),
+        response: String(clearResponse.response || ''),
+        error: String(clearResponse.error || ''),
+      };
+    }),
+  );
+
+  const successfulTargets = results
+    .filter((entry) => entry.success)
+    .map((entry) => entry.targetUrl);
+  const failedTargets = results
+    .filter((entry) => !entry.success)
+    .map((entry) => ({
+      targetUrl: entry.targetUrl,
+      error: entry.error || `HTTP ${entry.statusCode}`,
+    }));
+
+  writeMcuLog(
+    'mcu.wifi.provision.clear.result',
+    {
+      successfulTargets,
+      failedTargets,
+    },
+    failedTargets.length > 0 ? 'warn' : 'info',
+  );
+
+  return {
+    success: successfulTargets.length > 0,
+    successfulTargets,
+    failedTargets,
+    results,
+  };
+});
+
+ipcMain.handle('mcu:discover-wifi-targets', async (event, payload) => {
+  const normalizedPayload =
+    payload && typeof payload === 'object' ? payload : {};
+  const wifiConfig = normalizeWifiConfig(normalizedPayload);
+  const timeoutMs = resolvePositiveInteger(
+    normalizedPayload.timeoutMs,
+    DEFAULT_WIFI_DISCOVERY_TIMEOUT_MS,
+    120,
+  );
+  const maxHosts = resolvePositiveInteger(
+    normalizedPayload.maxHosts,
+    DEFAULT_WIFI_DISCOVERY_MAX_HOSTS,
+    1,
+  );
+  const concurrency = resolvePositiveInteger(
+    normalizedPayload.concurrency,
+    DEFAULT_WIFI_DISCOVERY_CONCURRENCY,
+    1,
+  );
+  const rawTargetsForPriority =
+    normalizedPayload.targets || mcuConnectionState.wifi.targets;
+
+  const candidates = buildWifiDiscoveryCandidates({
+    rawTargets: rawTargetsForPriority,
+    fallbackPort: wifiConfig.port,
+    maxHosts,
+  });
+
+  writeMcuLog('mcu.wifi.discovery.request', {
+    protocol: wifiConfig.protocol,
+    port: wifiConfig.port,
+    connectPath: wifiConfig.connectPath,
+    timeoutMs,
+    maxHosts,
+    concurrency,
+    candidatesCount: candidates.length,
+  });
+
+  if (!candidates.length) {
+    return {
+      success: false,
+      error:
+        'Не найдено локальных IPv4-подсетей для автообнаружения Wi-Fi узлов',
+      targets: [],
+      discovered: [],
+    };
+  }
+
+  const scanResults = await mapWithConcurrency({
+    items: candidates,
+    concurrency,
+    mapper: async (candidate) => {
+      return probeWifiHostForDiscovery({
+        protocol: wifiConfig.protocol,
+        host: candidate.host,
+        port: wifiConfig.port,
+        connectPath: wifiConfig.connectPath,
+        timeoutMs,
+      });
+    },
+  });
+
+  const successfulEntries = scanResults.filter((entry) => entry.success);
+  const uniqueHosts = Array.from(
+    new Set(
+      successfulEntries
+        .map((entry) => String(entry.host || '').trim())
+        .filter((entry) => isIpv4Host(entry)),
+    ),
+  );
+
+  writeMcuLog(
+    'mcu.wifi.discovery.result',
+    {
+      protocol: wifiConfig.protocol,
+      port: wifiConfig.port,
+      connectPath: wifiConfig.connectPath,
+      timeoutMs,
+      scannedHosts: candidates.length,
+      foundHosts: uniqueHosts,
+      foundCount: uniqueHosts.length,
+      discovered: successfulEntries.map((entry) => ({
+        host: entry.host,
+        statusCode: entry.statusCode,
+        elapsedMs: entry.elapsedMs,
+        deviceId: entry.deviceId,
+        mode: entry.mode,
+      })),
+    },
+    uniqueHosts.length > 0 ? 'info' : 'warn',
+  );
+
+  return {
+    success: uniqueHosts.length > 0,
+    targets: uniqueHosts,
+    discovered: successfulEntries,
+    scannedHosts: candidates.length,
+  };
+});
+
 ipcMain.handle('mcu:status', async () => {
   writeMcuLog('mcu.status.read', {
     status: getMcuStatus(),
@@ -3780,9 +4425,13 @@ ipcMain.handle(
     const usbDispatchMode = normalizeMcuUsbDispatchMode(
       deviceConfig?.usbDispatchMode || mcuConnectionState.usbDispatchMode,
     );
-    const protocolMode = normalizeMcuProtocolMode(
+    const requestedProtocolMode = normalizeMcuProtocolMode(
       deviceConfig?.protocolMode || normalizedDeviceConfig.protocolMode,
     );
+    const protocolMode =
+      activeTransport === MCU_TRANSPORT_WIFI
+        ? MCU_PROTOCOL_JSON_FRAMES
+        : requestedProtocolMode;
     mcuConnectionState.usbDispatchMode = usbDispatchMode;
 
     mcuRuntimeMetrics.sendAttempts += 1;
@@ -3790,6 +4439,7 @@ ipcMain.handle(
     writeMcuLog('mcu.send.request', {
       mode: normalizedMode,
       transport: activeTransport,
+      requestedProtocolMode,
       protocolMode,
       usbDispatchMode,
       ledBrightnessPercent: normalizeLedBrightnessPercent(
@@ -3803,6 +4453,18 @@ ipcMain.handle(
       wifiConfig: normalizedWifiConfig,
       requireSerialAck,
     });
+
+    if (
+      activeTransport === MCU_TRANSPORT_WIFI &&
+      requestedProtocolMode !== protocolMode
+    ) {
+      writeMcuLog('mcu.send.protocol.coerced', {
+        transport: activeTransport,
+        requestedProtocolMode,
+        protocolMode,
+        reason: 'Для Wi-Fi поддерживается только JSON-протокол',
+      });
+    }
 
     if (!mcuConnectionState.connected) {
       markMcuError('МК не подключен');
@@ -4338,9 +5000,13 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
   const usbDispatchMode = normalizeMcuUsbDispatchMode(
     deviceConfig?.usbDispatchMode || mcuConnectionState.usbDispatchMode,
   );
-  const protocolMode = normalizeMcuProtocolMode(
+  const requestedProtocolMode = normalizeMcuProtocolMode(
     deviceConfig?.protocolMode || normalizedDeviceConfig.protocolMode,
   );
+  const protocolMode =
+    activeTransport === MCU_TRANSPORT_WIFI
+      ? MCU_PROTOCOL_JSON_FRAMES
+      : requestedProtocolMode;
   mcuConnectionState.usbDispatchMode = usbDispatchMode;
   const ledBrightnessPercent = normalizeLedBrightnessPercent(
     normalizedDeviceConfig.ledBrightnessPercent,
@@ -4357,12 +5023,25 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
 
   writeMcuLog('mcu.test-led.request', {
     transport: activeTransport,
+    requestedProtocolMode,
     protocolMode,
     usbDispatchMode,
     color: testColorHex,
     appliedColor: appliedTestColorHex,
     ledBrightnessPercent,
   });
+
+  if (
+    activeTransport === MCU_TRANSPORT_WIFI &&
+    requestedProtocolMode !== protocolMode
+  ) {
+    writeMcuLog('mcu.test-led.protocol.coerced', {
+      transport: activeTransport,
+      requestedProtocolMode,
+      protocolMode,
+      reason: 'Для Wi-Fi поддерживается только JSON-протокол',
+    });
+  }
 
   if (!mcuConnectionState.connected) {
     return {

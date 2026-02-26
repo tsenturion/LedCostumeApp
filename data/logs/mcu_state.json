@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-02-22T10:48:08.160Z",
+  "updatedAt": "2026-02-26T10:35:22.079Z",
   "lastEvent": "mcu.runtime.before-quit",
   "status": {
     "connected": false,
@@ -8,6 +8,7 @@
     "connectedPorts": [],
     "connectedTargets": [],
     "baudRate": 115200,
+    "usbDispatchMode": "sequential",
     "wifi": {
       "targets": [],
       "protocol": "http",
@@ -45,6 +46,7 @@
       "connectedPorts": [],
       "connectedTargets": [],
       "baudRate": 115200,
+      "usbDispatchMode": "sequential",
       "wifi": {
         "targets": [],
         "protocol": "http",

@@ -20,6 +20,36 @@ const electronHandler = {
   mcuListPorts: () => ipcRenderer.invoke('mcu:list-ports'),
   mcuStatus: () => ipcRenderer.invoke('mcu:status'),
   mcuLaunchCh340Driver: () => ipcRenderer.invoke('mcu:launch-ch340-driver'),
+  mcuGenerateWifiIno: (payload?: {
+    ssid?: string;
+    password?: string;
+    deviceId?: string;
+  }) => ipcRenderer.invoke('mcu:generate-wifi-ino', payload || {}),
+  mcuProvisionWifi: (payload?: {
+    targets?: string | string[];
+    protocol?: string;
+    port?: number;
+    timeoutMs?: number;
+    ssid?: string;
+    password?: string;
+    deviceId?: string;
+    restartAfterSave?: boolean;
+  }) => ipcRenderer.invoke('mcu:provision-wifi', payload || {}),
+  mcuProvisionClear: (payload?: {
+    targets?: string | string[];
+    protocol?: string;
+    port?: number;
+    timeoutMs?: number;
+  }) => ipcRenderer.invoke('mcu:provision-clear', payload || {}),
+  mcuDiscoverWifiTargets: (payload?: {
+    targets?: string | string[];
+    protocol?: string;
+    port?: number;
+    connectPath?: string;
+    timeoutMs?: number;
+    maxHosts?: number;
+    concurrency?: number;
+  }) => ipcRenderer.invoke('mcu:discover-wifi-targets', payload || {}),
   mcuConnect: (
     payloadOrPortPath:
       | {
