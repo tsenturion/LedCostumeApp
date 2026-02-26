@@ -631,7 +631,7 @@ void setup() {
   FastLED.addLeds<WS2812B, PIN_CHANNEL_5, GRB>(strip5, LEDS_PER_CHANNEL);
   FastLED.setMaxPowerInVoltsAndMilliamps(
     LED_SUPPLY_VOLTS,
-    LED_MAX_MILLIAMPS,
+    LED_MAX_MILLIAMPS
   );
   applyBrightnessPercent(DEFAULT_BRIGHTNESS_PERCENT);
   setAllLedsColor(CRGB::Black);
