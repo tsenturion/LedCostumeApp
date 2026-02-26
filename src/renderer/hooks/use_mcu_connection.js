@@ -306,9 +306,29 @@ function useMcuConnection() {
     }
 
     setIsDiscoveringWifiTargets(true);
+    let timeoutId = null;
     try {
-      return await window.electron.mcuDiscoverWifiTargets(payload);
+      const discoveryPromise = window.electron.mcuDiscoverWifiTargets(payload);
+      const timeoutPromise = new Promise((resolve) => {
+        timeoutId = setTimeout(() => {
+          resolve({
+            success: false,
+            error:
+              'Таймаут автообнаружения Wi-Fi узлов. Попробуйте повторить поиск.',
+          });
+        }, 20000);
+      });
+
+      return await Promise.race([discoveryPromise, timeoutPromise]);
+    } catch (error) {
+      return {
+        success: false,
+        error: String(error?.message || error || 'Ошибка автообнаружения'),
+      };
     } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
       setIsDiscoveringWifiTargets(false);
     }
   }, []);

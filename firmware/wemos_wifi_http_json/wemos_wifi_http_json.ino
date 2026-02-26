@@ -1,6 +1,8 @@
 #include <ArduinoJson.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
+#define FASTLED_ALLOW_INTERRUPTS 0
+#define FASTLED_INTERRUPT_RETRY_COUNT 0
 #include <FastLED.h>
 #include <LittleFS.h>
 
@@ -20,7 +22,9 @@ static const uint8_t PIN_CHANNEL_4 = D5;
 static const uint8_t PIN_CHANNEL_5 = D1;
 
 static const uint16_t DEFAULT_FRAME_MS = 200;
-static const uint8_t DEFAULT_BRIGHTNESS_PERCENT = 60;
+static const uint8_t DEFAULT_BRIGHTNESS_PERCENT = 35;
+static const uint8_t LED_SUPPLY_VOLTS = 5;
+static const uint16_t LED_MAX_MILLIAMPS = 450;
 static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
 static const uint32_t WIFI_RETRY_INTERVAL_MS = 5000;
 
@@ -131,11 +135,17 @@ void applyBrightnessFromJson(JsonDocument& doc) {
 
 void setAllLedsColor(const CRGB& color) {
   for (uint8_t channelIndex = 0; channelIndex < CHANNEL_COUNT; channelIndex++) {
-    for (uint16_t ledIndex = 0; ledIndex < channelLedCounts[channelIndex];
-         ledIndex++) {
+    for (uint16_t ledIndex = 0; ledIndex < LEDS_PER_CHANNEL; ledIndex++) {
       channelLeds[channelIndex][ledIndex] = color;
     }
   }
+}
+
+void showLedsStable() {
+  // Повторный show снижает вероятность визуальных артефактов на ESP8266+Wi-Fi.
+  FastLED.show();
+  delayMicroseconds(250);
+  FastLED.show();
 }
 
 void applyChannelLedCounts(JsonObject countsObject) {
@@ -171,13 +181,13 @@ void applyFrameChannels(JsonObject channelsObject) {
     }
 
     const uint16_t ledCount = channelLedCounts[channelIndex];
-    for (uint16_t ledIndex = 0; ledIndex < ledCount; ledIndex++) {
-      if (ledIndex >= ledColors.size()) {
+    for (uint16_t ledIndex = 0; ledIndex < LEDS_PER_CHANNEL; ledIndex++) {
+      if (ledIndex >= ledCount || ledIndex >= ledColors.size()) {
         channelLeds[channelIndex][ledIndex] = CRGB::Black;
-        continue;
+      } else {
+        const String colorHex = String(ledColors[ledIndex].as<const char*>());
+        channelLeds[channelIndex][ledIndex] = parseHexColor(colorHex);
       }
-      const String colorHex = String(ledColors[ledIndex].as<const char*>());
-      channelLeds[channelIndex][ledIndex] = parseHexColor(colorHex);
     }
   }
 }
@@ -332,7 +342,7 @@ void handleStart(JsonDocument& doc) {
   applyBrightnessFromJson(doc);
   applyChannelLedCounts(doc["channelLedCounts"]);
   setAllLedsColor(CRGB::Black);
-  FastLED.show();
+  showLedsStable();
   lastFrameAppliedAt = millis();
   sendJsonResponse(true, "start", "Готово", 200);
 }
@@ -346,7 +356,7 @@ void handleFrame(JsonDocument& doc) {
 
   applyFrameDelayIfNeeded();
   applyFrameChannels(channels);
-  FastLED.show();
+  showLedsStable();
   lastFrameAppliedAt = millis();
 
   const int frameIndex = doc["index"] | -1;
@@ -361,9 +371,10 @@ void handleEnd() {
 
 void handleTestLed(JsonDocument& doc) {
   applyBrightnessFromJson(doc);
+  applyChannelLedCounts(doc["channelLedCounts"]);
   const String colorHex = String(doc["color"] | "FF5500");
   setAllLedsColor(parseHexColor(colorHex));
-  FastLED.show();
+  showLedsStable();
   sendJsonResponse(true, "test-led", "Цвет применен", 200);
 }
 
@@ -385,7 +396,7 @@ void handleFullScenario(JsonDocument& doc) {
   applyChannelLedCounts(doc["channelLedCounts"]);
 
   setAllLedsColor(CRGB::Black);
-  FastLED.show();
+  showLedsStable();
   lastFrameAppliedAt = millis();
 
   for (uint16_t frameIndex = 0; frameIndex < framesArray.size(); frameIndex++) {
@@ -395,7 +406,7 @@ void handleFullScenario(JsonDocument& doc) {
     }
     applyFrameDelayIfNeeded();
     applyFrameChannels(frameObject);
-    FastLED.show();
+    showLedsStable();
     lastFrameAppliedAt = millis();
   }
 
@@ -503,7 +514,7 @@ void handleProvisionClearPost() {
   streamPlayMode = false;
   streamFrameMs = DEFAULT_FRAME_MS;
   setAllLedsColor(CRGB::Black);
-  FastLED.show();
+  showLedsStable();
   startProvisioningApMode();
   sendJsonResponse(true, "provision-clear", "Конфиг очищен", 200);
 }
@@ -618,9 +629,13 @@ void setup() {
   FastLED.addLeds<WS2812B, PIN_CHANNEL_3, GRB>(strip3, LEDS_PER_CHANNEL);
   FastLED.addLeds<WS2812B, PIN_CHANNEL_4, GRB>(strip4, LEDS_PER_CHANNEL);
   FastLED.addLeds<WS2812B, PIN_CHANNEL_5, GRB>(strip5, LEDS_PER_CHANNEL);
+  FastLED.setMaxPowerInVoltsAndMilliamps(
+    LED_SUPPLY_VOLTS,
+    LED_MAX_MILLIAMPS,
+  );
   applyBrightnessPercent(DEFAULT_BRIGHTNESS_PERCENT);
   setAllLedsColor(CRGB::Black);
-  FastLED.show();
+  showLedsStable();
 
   littleFsReady = LittleFS.begin();
 

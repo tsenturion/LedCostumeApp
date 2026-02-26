@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -19,6 +19,8 @@ import {
 } from '@chakra-ui/react';
 import { hasPath } from '../../utils';
 
+const WIFI_DISCOVERY_TIMEOUT_SECONDS = 20;
+
 function McuConnectionPanel({
   mcu,
   baudRate,
@@ -36,7 +38,7 @@ function McuConnectionPanel({
   onChangeProtocolMode,
   usbDispatchMode = 'sequential',
   onChangeUsbDispatchMode,
-  ledBrightnessPercent = 60,
+  ledBrightnessPercent = 35,
   onChangeLedBrightnessPercent,
   wifiSettings = null,
   onChangeWifiTargets,
@@ -84,11 +86,20 @@ function McuConnectionPanel({
   const [provisionDeviceId, setProvisionDeviceId] = useState('');
   const [restartAfterProvision, setRestartAfterProvision] = useState(true);
   const [didAutoDiscoverWifi, setDidAutoDiscoverWifi] = useState(false);
+  const [isAutoDiscoveringWifi, setIsAutoDiscoveringWifi] = useState(false);
+  const [isManualDiscoveringWifi, setIsManualDiscoveringWifi] = useState(false);
+  const [manualDiscoverySecondsLeft, setManualDiscoverySecondsLeft] =
+    useState(0);
+  const discoverInFlightRef = useRef(false);
   const isProvisioningMode =
     isWifiTransport && String(wifiUiMode) === 'provisioning';
   const displayedProtocolMode = isWifiTransport
     ? 'json-frames-v1'
     : protocolMode;
+  const isWifiDiscoveryBusy =
+    isManualDiscoveringWifi ||
+    isAutoDiscoveringWifi ||
+    Boolean(mcu?.isDiscoveringWifiTargets);
 
   const handleRefreshPorts = useCallback(async () => {
     if (isWifiTransport) {
@@ -509,6 +520,25 @@ function McuConnectionPanel({
         return null;
       }
 
+      if (discoverInFlightRef.current || mcu?.isDiscoveringWifiTargets) {
+        if (!isAutoMode) {
+          toast({
+            title: 'Поиск уже выполняется',
+            status: 'info',
+            duration: 1800,
+          });
+        }
+        return null;
+      }
+
+      discoverInFlightRef.current = true;
+      if (!isAutoMode) {
+        setManualDiscoverySecondsLeft(WIFI_DISCOVERY_TIMEOUT_SECONDS);
+        setIsManualDiscoveringWifi(true);
+      } else {
+        setIsAutoDiscoveringWifi(true);
+      }
+
       let result = null;
       try {
         result = await mcu.discoverWifiTargets({
@@ -525,6 +555,13 @@ function McuConnectionPanel({
           success: false,
           error: String(error?.message || error || 'Ошибка автообнаружения'),
         };
+      } finally {
+        discoverInFlightRef.current = false;
+        if (!isAutoMode) {
+          setIsManualDiscoveringWifi(false);
+        } else {
+          setIsAutoDiscoveringWifi(false);
+        }
       }
 
       const discoveredTargets = Array.isArray(result?.targets)
@@ -572,10 +609,18 @@ function McuConnectionPanel({
   useEffect(() => {
     if (!isWifiTransport || isProvisioningMode) {
       setDidAutoDiscoverWifi(false);
+      setIsAutoDiscoveringWifi(false);
+      setIsManualDiscoveringWifi(false);
+      discoverInFlightRef.current = false;
       return;
     }
 
-    if (didAutoDiscoverWifi || hasPath(wifiSettings?.targets)) {
+    if (
+      didAutoDiscoverWifi ||
+      hasPath(wifiSettings?.targets) ||
+      discoverInFlightRef.current ||
+      mcu?.isDiscoveringWifiTargets
+    ) {
       return;
     }
 
@@ -586,8 +631,33 @@ function McuConnectionPanel({
     handleDiscoverWifiTargets,
     isProvisioningMode,
     isWifiTransport,
+    mcu?.isDiscoveringWifiTargets,
     wifiSettings?.targets,
   ]);
+
+  useEffect(() => {
+    if (!isManualDiscoveringWifi) {
+      setManualDiscoverySecondsLeft(0);
+      return undefined;
+    }
+
+    const startedAt = Date.now();
+    const timerId = setInterval(() => {
+      const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+      const nextSecondsLeft = Math.max(
+        0,
+        WIFI_DISCOVERY_TIMEOUT_SECONDS - elapsedSeconds,
+      );
+      setManualDiscoverySecondsLeft(nextSecondsLeft);
+      if (nextSecondsLeft <= 0) {
+        clearInterval(timerId);
+      }
+    }, 250);
+
+    return () => {
+      clearInterval(timerId);
+    };
+  }, [isManualDiscoveringWifi]);
 
   const handleClearProvisioning = useCallback(async () => {
     if (!mcu?.clearProvisioning) {
@@ -826,12 +896,22 @@ function McuConnectionPanel({
                   <Button
                     size="sm"
                     variant="outline"
-                    isLoading={Boolean(mcu.isDiscoveringWifiTargets)}
+                    isLoading={isManualDiscoveringWifi}
+                    isDisabled={isWifiDiscoveryBusy}
                     onClick={() => handleDiscoverWifiTargets(false)}
                   >
-                    Автозаполнить
+                    {isManualDiscoveringWifi
+                      ? `Автозаполнить (${manualDiscoverySecondsLeft}с)`
+                      : 'Автозаполнить'}
                   </Button>
                 </HStack>
+                {isAutoDiscoveringWifi ||
+                (Boolean(mcu.isDiscoveringWifiTargets) &&
+                  !isManualDiscoveringWifi) ? (
+                  <Text fontSize="xs" color="slate.500" mt={1}>
+                    Идет автообнаружение Wi-Fi узлов...
+                  </Text>
+                ) : null}
               </FormControl>
               <SimpleGrid columns={{ base: 1, md: 3 }} spacing={2}>
                 <FormControl>

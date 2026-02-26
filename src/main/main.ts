@@ -117,7 +117,7 @@ const WIFI_FIRMWARE_GENERATED_DIR = pathlib.join(
   APP_DATA_DIRS.firmwareProfiles,
   'wemos_wifi_http_json_generated',
 );
-const DEFAULT_LED_BRIGHTNESS_PERCENT = 60;
+const DEFAULT_LED_BRIGHTNESS_PERCENT = 35;
 
 type SerialPortEntry = {
   path: string;
@@ -1548,6 +1548,34 @@ const runHttpRequest = async ({
       statusCode: number;
       responseText: string;
     }>((resolve, reject) => {
+      let settled = false;
+      let hardTimeoutId: ReturnType<typeof setTimeout> | null = null;
+      const finishReject = (error: unknown) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (hardTimeoutId) {
+          clearTimeout(hardTimeoutId);
+          hardTimeoutId = null;
+        }
+        reject(error);
+      };
+      const finishResolve = (payload: {
+        statusCode: number;
+        responseText: string;
+      }) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (hardTimeoutId) {
+          clearTimeout(hardTimeoutId);
+          hardTimeoutId = null;
+        }
+        resolve(payload);
+      };
+
       const req = transportModule.request(
         targetUrl,
         {
@@ -1571,7 +1599,7 @@ const runHttpRequest = async ({
             chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
           });
           res.on('end', () => {
-            resolve({
+            finishResolve({
               statusCode: Number(res.statusCode || 0),
               responseText: Buffer.concat(chunks).toString('utf8'),
             });
@@ -1579,12 +1607,16 @@ const runHttpRequest = async ({
         },
       );
 
+      hardTimeoutId = setTimeout(() => {
+        req.destroy(new Error(`Таймаут HTTP-запроса (${timeoutMs} мс)`));
+      }, timeoutMs);
+
       req.setTimeout(timeoutMs, () => {
         req.destroy(new Error(`Таймаут HTTP-запроса (${timeoutMs} мс)`));
       });
 
       req.on('error', (error) => {
-        reject(error);
+        finishReject(error);
       });
 
       if (requestBody) {

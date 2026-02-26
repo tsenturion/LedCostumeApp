@@ -44,7 +44,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     protocolMode: MCU_PROTOCOL_JSON_FRAMES,
     usbDispatchMode: MCU_USB_DISPATCH_SEQUENTIAL,
     baudRate: 115200,
-    ledBrightnessPercent: 60,
+    ledBrightnessPercent: 35,
     boardProfile: WEMOS_BOARD_PROFILE,
     allowD0: false,
     testLedColor: '#FF5500',
