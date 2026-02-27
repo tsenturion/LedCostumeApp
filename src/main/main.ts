@@ -3756,6 +3756,20 @@ ipcMain.handle('mcu:provision-wifi', async (event, payload) => {
       targetUrl: entry.targetUrl,
       error: entry.error || `HTTP ${entry.statusCode}`,
     }));
+  const provisionSucceeded = successfulTargets.length > 0;
+  let provisionError = '';
+  if (!provisionSucceeded) {
+    provisionError =
+      failedTargets[0]?.error ||
+      'Не удалось выполнить первичную настройку ни для одной платы';
+    if (
+      /(таймаут|ehostunreach|econnrefused|enotfound)/i.test(provisionError) &&
+      targetUrls.some((targetUrl) => targetUrl.includes('192.168.4.1'))
+    ) {
+      provisionError +=
+        '. Плата, вероятно, не в AP-режиме первичной настройки (WEMOS-PROV-...).';
+    }
+  }
 
   writeMcuLog(
     'mcu.wifi.provision.result',
@@ -3770,7 +3784,8 @@ ipcMain.handle('mcu:provision-wifi', async (event, payload) => {
   );
 
   return {
-    success: successfulTargets.length > 0,
+    success: provisionSucceeded,
+    error: provisionError,
     successfulTargets,
     runtimeTargets,
     failedTargets,
@@ -3831,6 +3846,11 @@ ipcMain.handle('mcu:provision-clear', async (event, payload) => {
       targetUrl: entry.targetUrl,
       error: entry.error || `HTTP ${entry.statusCode}`,
     }));
+  const clearSucceeded = successfulTargets.length > 0;
+  const clearError = clearSucceeded
+    ? ''
+    : failedTargets[0]?.error ||
+      'Не удалось очистить настройки ни для одной платы';
 
   writeMcuLog(
     'mcu.wifi.provision.clear.result',
@@ -3842,7 +3862,8 @@ ipcMain.handle('mcu:provision-clear', async (event, payload) => {
   );
 
   return {
-    success: successfulTargets.length > 0,
+    success: clearSucceeded,
+    error: clearError,
     successfulTargets,
     failedTargets,
     results,
@@ -4631,7 +4652,7 @@ ipcMain.handle(
             const transferResult = await transmitJsonStreamToWifiTarget({
               target,
               payloads,
-              interPayloadDelayMs: 0,
+              interPayloadDelayMs: 2,
             });
             return {
               portPath: target.id,
@@ -5114,6 +5135,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
           frameMs: compiledRow.frameMs,
           brightnessPercent: ledBrightnessPercent,
           channelLedCounts: compiledRow.channelLedCounts,
+          channels: compiledRow.frames[0],
           frame: compiledRow.frames[0],
           color: appliedTestColorHex,
         };
@@ -5158,6 +5180,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
             frameMs: compiledRow.frameMs,
             brightnessPercent: ledBrightnessPercent,
             channelLedCounts: compiledRow.channelLedCounts,
+            channels: compiledRow.frames[0],
             frame: compiledRow.frames[0],
             color: appliedTestColorHex,
           };

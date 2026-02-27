@@ -458,9 +458,15 @@ function McuConnectionPanel({
     });
 
     if (!result?.success) {
+      const fallbackFailedTargetError =
+        Array.isArray(result?.failedTargets) && result.failedTargets.length > 0
+          ? String(result.failedTargets[0]?.error || '')
+          : '';
       toast({
         title: 'Первичная настройка не выполнена',
-        description: String(result?.error || 'Неизвестная ошибка'),
+        description: String(
+          result?.error || fallbackFailedTargetError || 'Неизвестная ошибка',
+        ),
         status: 'error',
         duration: 3200,
       });
@@ -687,9 +693,15 @@ function McuConnectionPanel({
     });
 
     if (!result?.success) {
+      const fallbackFailedTargetError =
+        Array.isArray(result?.failedTargets) && result.failedTargets.length > 0
+          ? String(result.failedTargets[0]?.error || '')
+          : '';
       toast({
         title: 'Очистка первичной настройки не выполнена',
-        description: String(result?.error || 'Неизвестная ошибка'),
+        description: String(
+          result?.error || fallbackFailedTargetError || 'Неизвестная ошибка',
+        ),
         status: 'error',
         duration: 3000,
       });

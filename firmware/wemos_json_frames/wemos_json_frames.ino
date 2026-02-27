@@ -76,31 +76,142 @@ int channelIndexByName(const String& channelName) {
 
 void setAllLedsColor(const CRGB& color) {
   for (uint8_t channelIndex = 0; channelIndex < CHANNEL_COUNT; channelIndex++) {
-    for (uint16_t ledIndex = 0; ledIndex < channelLedCounts[channelIndex]; ledIndex++) {
+    for (uint16_t ledIndex = 0; ledIndex < LEDS_PER_CHANNEL; ledIndex++) {
       channelLeds[channelIndex][ledIndex] = color;
     }
   }
 }
 
-void applyFrameChannels(JsonObject channelsObject) {
+String extractColorToken(JsonVariant colorValue) {
+  if (colorValue.is<const char*>()) {
+    const char* token = colorValue.as<const char*>();
+    return token ? String(token) : String("");
+  }
+
+  if (colorValue.is<long>() || colorValue.is<unsigned long>()) {
+    unsigned long numericColor = colorValue.as<unsigned long>();
+    if (numericColor > 0xFFFFFFUL) {
+      numericColor = numericColor & 0xFFFFFFUL;
+    }
+    char hexBuffer[7];
+    snprintf(hexBuffer, sizeof(hexBuffer), "%06lX", numericColor);
+    return String(hexBuffer);
+  }
+
+  JsonObject colorObject = colorValue.as<JsonObject>();
+  if (!colorObject.isNull()) {
+    if (colorObject["color"].is<const char*>()) {
+      return String(colorObject["color"].as<const char*>());
+    }
+    if (colorObject["hex"].is<const char*>()) {
+      return String(colorObject["hex"].as<const char*>());
+    }
+    if (colorObject["value"].is<const char*>()) {
+      return String(colorObject["value"].as<const char*>());
+    }
+
+    int red = 0;
+    int green = 0;
+    int blue = 0;
+    if (colorObject["r"].is<int>()) {
+      red = colorObject["r"].as<int>();
+    } else if (colorObject["red"].is<int>()) {
+      red = colorObject["red"].as<int>();
+    }
+    if (colorObject["g"].is<int>()) {
+      green = colorObject["g"].as<int>();
+    } else if (colorObject["green"].is<int>()) {
+      green = colorObject["green"].as<int>();
+    }
+    if (colorObject["b"].is<int>()) {
+      blue = colorObject["b"].as<int>();
+    } else if (colorObject["blue"].is<int>()) {
+      blue = colorObject["blue"].as<int>();
+    }
+    red = constrain(red, 0, 255);
+    green = constrain(green, 0, 255);
+    blue = constrain(blue, 0, 255);
+    if (red > 0 || green > 0 || blue > 0) {
+      char rgbHex[7];
+      snprintf(rgbHex, sizeof(rgbHex), "%02X%02X%02X", red, green, blue);
+      return String(rgbHex);
+    }
+  }
+
+  return String("");
+}
+
+JsonArray resolveChannelColors(JsonVariant channelValue) {
+  JsonArray directArray = channelValue.as<JsonArray>();
+  if (!directArray.isNull()) {
+    return directArray;
+  }
+
+  JsonObject channelObject = channelValue.as<JsonObject>();
+  if (channelObject.isNull()) {
+    return JsonArray();
+  }
+
+  JsonArray colorsArray = channelObject["colors"].as<JsonArray>();
+  if (!colorsArray.isNull()) {
+    return colorsArray;
+  }
+
+  JsonArray ledsArray = channelObject["leds"].as<JsonArray>();
+  if (!ledsArray.isNull()) {
+    return ledsArray;
+  }
+
+  return JsonArray();
+}
+
+JsonObject resolveFrameChannels(JsonDocument& doc) {
+  JsonObject channels = doc["channels"].as<JsonObject>();
+  if (!channels.isNull()) {
+    return channels;
+  }
+
+  JsonObject frameObject = doc["frame"].as<JsonObject>();
+  if (!frameObject.isNull()) {
+    return frameObject;
+  }
+
+  return JsonObject();
+}
+
+void applyFrameChannels(JsonObject channelsObject, bool clearBeforeApply = true) {
+  if (clearBeforeApply) {
+    setAllLedsColor(CRGB::Black);
+  }
+
   for (JsonPair channelPair : channelsObject) {
     const String channelName = String(channelPair.key().c_str());
     const int channelIndex = channelIndexByName(channelName);
     if (channelIndex < 0) {
       continue;
     }
-    JsonArray ledColors = channelPair.value().as<JsonArray>();
+    JsonArray ledColors = resolveChannelColors(channelPair.value());
     if (ledColors.isNull()) {
       continue;
     }
-    const uint16_t ledCount = channelLedCounts[channelIndex];
-    for (uint16_t ledIndex = 0; ledIndex < ledCount; ledIndex++) {
-      if (ledIndex >= ledColors.size()) {
+
+    uint16_t ledCount = channelLedCounts[channelIndex];
+    if (ledCount <= 0 || ledCount > LEDS_PER_CHANNEL) {
+      ledCount = LEDS_PER_CHANNEL;
+    }
+    if (ledColors.size() > ledCount) {
+      ledCount = static_cast<uint16_t>(
+        ledColors.size() > LEDS_PER_CHANNEL ? LEDS_PER_CHANNEL
+                                            : ledColors.size());
+    }
+
+    for (uint16_t ledIndex = 0; ledIndex < LEDS_PER_CHANNEL; ledIndex++) {
+      if (ledIndex >= ledCount || ledIndex >= ledColors.size()) {
         channelLeds[channelIndex][ledIndex] = CRGB::Black;
-        continue;
+      } else {
+        const String colorHex = extractColorToken(ledColors[ledIndex]);
+        channelLeds[channelIndex][ledIndex] = parseHexColor(colorHex);
       }
-      const String colorHex = String(ledColors[ledIndex].as<const char*>());
-      channelLeds[channelIndex][ledIndex] = parseHexColor(colorHex);
     }
   }
 }
@@ -166,9 +277,9 @@ void handleStart(JsonDocument& doc) {
 
 void handleFrame(JsonDocument& doc) {
   applyFrameDelayIfNeeded();
-  JsonObject channels = doc["channels"];
+  JsonObject channels = resolveFrameChannels(doc);
   if (channels.isNull()) {
-    sendError("frame.channels отсутствует");
+    sendError("frame.channels/frame отсутствует");
     return;
   }
   applyFrameChannels(channels);
@@ -186,9 +297,14 @@ void handleEnd() {
 }
 
 void handleTestLed(JsonDocument& doc) {
-  const String colorHex = String(doc["color"] | "FF5500");
-  const CRGB color = parseHexColor(colorHex);
-  setAllLedsColor(color);
+  JsonObject frameChannels = resolveFrameChannels(doc);
+  if (!frameChannels.isNull()) {
+    applyFrameChannels(frameChannels);
+  } else {
+    const String colorHex = extractColorToken(doc["color"]);
+    const CRGB color = parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500");
+    setAllLedsColor(color);
+  }
   FastLED.show();
   sendAck("test-led");
 }

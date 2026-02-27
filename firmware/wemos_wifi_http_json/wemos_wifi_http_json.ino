@@ -167,7 +167,122 @@ void applyChannelLedCounts(JsonObject countsObject) {
   }
 }
 
-void applyFrameChannels(JsonObject channelsObject) {
+String extractColorToken(JsonVariant colorValue) {
+  if (colorValue.is<const char*>()) {
+    const char* token = colorValue.as<const char*>();
+    return token ? String(token) : String("");
+  }
+
+  if (colorValue.is<long>() || colorValue.is<unsigned long>()) {
+    unsigned long numericColor = colorValue.as<unsigned long>();
+    if (numericColor > 0xFFFFFFUL) {
+      numericColor = numericColor & 0xFFFFFFUL;
+    }
+    char hexBuffer[7];
+    snprintf(hexBuffer, sizeof(hexBuffer), "%06lX", numericColor);
+    return String(hexBuffer);
+  }
+
+  JsonObject colorObject = colorValue.as<JsonObject>();
+  if (!colorObject.isNull()) {
+    if (colorObject["color"].is<const char*>()) {
+      return String(colorObject["color"].as<const char*>());
+    }
+    if (colorObject["hex"].is<const char*>()) {
+      return String(colorObject["hex"].as<const char*>());
+    }
+    if (colorObject["value"].is<const char*>()) {
+      return String(colorObject["value"].as<const char*>());
+    }
+
+    int red = 0;
+    int green = 0;
+    int blue = 0;
+    if (colorObject["r"].is<int>()) {
+      red = colorObject["r"].as<int>();
+    } else if (colorObject["red"].is<int>()) {
+      red = colorObject["red"].as<int>();
+    }
+    if (colorObject["g"].is<int>()) {
+      green = colorObject["g"].as<int>();
+    } else if (colorObject["green"].is<int>()) {
+      green = colorObject["green"].as<int>();
+    }
+    if (colorObject["b"].is<int>()) {
+      blue = colorObject["b"].as<int>();
+    } else if (colorObject["blue"].is<int>()) {
+      blue = colorObject["blue"].as<int>();
+    }
+    red = constrain(red, 0, 255);
+    green = constrain(green, 0, 255);
+    blue = constrain(blue, 0, 255);
+    if (red > 0 || green > 0 || blue > 0) {
+      char rgbHex[7];
+      snprintf(rgbHex, sizeof(rgbHex), "%02X%02X%02X", red, green, blue);
+      return String(rgbHex);
+    }
+  }
+
+  return String("");
+}
+
+JsonArray resolveChannelColors(JsonVariant channelValue) {
+  JsonArray directArray = channelValue.as<JsonArray>();
+  if (!directArray.isNull()) {
+    return directArray;
+  }
+
+  JsonObject channelObject = channelValue.as<JsonObject>();
+  if (channelObject.isNull()) {
+    return JsonArray();
+  }
+
+  JsonArray colorsArray = channelObject["colors"].as<JsonArray>();
+  if (!colorsArray.isNull()) {
+    return colorsArray;
+  }
+
+  JsonArray ledsArray = channelObject["leds"].as<JsonArray>();
+  if (!ledsArray.isNull()) {
+    return ledsArray;
+  }
+
+  return JsonArray();
+}
+
+JsonObject resolveFrameChannels(JsonDocument& doc) {
+  JsonObject channels = doc["channels"].as<JsonObject>();
+  if (!channels.isNull()) {
+    return channels;
+  }
+
+  JsonObject frameObject = doc["frame"].as<JsonObject>();
+  if (!frameObject.isNull()) {
+    return frameObject;
+  }
+
+  return JsonObject();
+}
+
+JsonObject resolveScenarioFrameChannels(JsonObject frameObject) {
+  JsonObject channels = frameObject["channels"].as<JsonObject>();
+  if (!channels.isNull()) {
+    return channels;
+  }
+
+  JsonObject nestedFrame = frameObject["frame"].as<JsonObject>();
+  if (!nestedFrame.isNull()) {
+    return nestedFrame;
+  }
+
+  return frameObject;
+}
+
+void applyFrameChannels(JsonObject channelsObject, bool clearBeforeApply = true) {
+  if (clearBeforeApply) {
+    setAllLedsColor(CRGB::Black);
+  }
+
   for (JsonPair channelPair : channelsObject) {
     const String channelName = String(channelPair.key().c_str());
     const int channelIndex = channelIndexByName(channelName);
@@ -175,17 +290,26 @@ void applyFrameChannels(JsonObject channelsObject) {
       continue;
     }
 
-    JsonArray ledColors = channelPair.value().as<JsonArray>();
+    JsonArray ledColors = resolveChannelColors(channelPair.value());
     if (ledColors.isNull()) {
       continue;
     }
 
-    const uint16_t ledCount = channelLedCounts[channelIndex];
+    uint16_t ledCount = channelLedCounts[channelIndex];
+    if (ledCount <= 0 || ledCount > LEDS_PER_CHANNEL) {
+      ledCount = LEDS_PER_CHANNEL;
+    }
+    if (ledColors.size() > ledCount) {
+      ledCount = static_cast<uint16_t>(
+        ledColors.size() > LEDS_PER_CHANNEL ? LEDS_PER_CHANNEL
+                                            : ledColors.size());
+    }
+
     for (uint16_t ledIndex = 0; ledIndex < LEDS_PER_CHANNEL; ledIndex++) {
       if (ledIndex >= ledCount || ledIndex >= ledColors.size()) {
         channelLeds[channelIndex][ledIndex] = CRGB::Black;
       } else {
-        const String colorHex = String(ledColors[ledIndex].as<const char*>());
+        const String colorHex = extractColorToken(ledColors[ledIndex]);
         channelLeds[channelIndex][ledIndex] = parseHexColor(colorHex);
       }
     }
@@ -348,9 +472,9 @@ void handleStart(JsonDocument& doc) {
 }
 
 void handleFrame(JsonDocument& doc) {
-  JsonObject channels = doc["channels"];
+  JsonObject channels = resolveFrameChannels(doc);
   if (channels.isNull()) {
-    sendJsonResponse(false, "frame", "Отсутствует channels", 400);
+    sendJsonResponse(false, "frame", "Отсутствует channels/frame", 400);
     return;
   }
 
@@ -366,14 +490,21 @@ void handleFrame(JsonDocument& doc) {
 void handleEnd() {
   streamPlayMode = false;
   streamFrameMs = DEFAULT_FRAME_MS;
+  setAllLedsColor(CRGB::Black);
+  showLedsStable();
   sendJsonResponse(true, "end", "Поток завершен", 200);
 }
 
 void handleTestLed(JsonDocument& doc) {
   applyBrightnessFromJson(doc);
   applyChannelLedCounts(doc["channelLedCounts"]);
-  const String colorHex = String(doc["color"] | "FF5500");
-  setAllLedsColor(parseHexColor(colorHex));
+  JsonObject frameChannels = resolveFrameChannels(doc);
+  if (!frameChannels.isNull()) {
+    applyFrameChannels(frameChannels);
+  } else {
+    const String colorHex = extractColorToken(doc["color"]);
+    setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
+  }
   showLedsStable();
   sendJsonResponse(true, "test-led", "Цвет применен", 200);
 }
@@ -404,14 +535,20 @@ void handleFullScenario(JsonDocument& doc) {
     if (frameObject.isNull()) {
       continue;
     }
+    JsonObject frameChannels = resolveScenarioFrameChannels(frameObject);
+    if (frameChannels.isNull()) {
+      continue;
+    }
     applyFrameDelayIfNeeded();
-    applyFrameChannels(frameObject);
+    applyFrameChannels(frameChannels);
     showLedsStable();
     lastFrameAppliedAt = millis();
   }
 
   streamPlayMode = false;
   streamFrameMs = DEFAULT_FRAME_MS;
+  setAllLedsColor(CRGB::Black);
+  showLedsStable();
   sendJsonResponse(true, "scenario", "Сценарий применен", 200);
 }
 
