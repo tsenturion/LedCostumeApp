@@ -3658,12 +3658,21 @@ ipcMain.handle('mcu:provision-wifi', async (event, payload) => {
     DEFAULT_WIFI_TIMEOUT_MS,
     200,
   );
-  const targetUrls = buildProvisioningTargetUrls({
+  const primaryTargetUrls = buildProvisioningTargetUrls({
     rawTargets: payload?.targets,
     protocol,
     port,
     path: WIFI_PROVISION_CONFIG_PATH,
   });
+  const runtimeTargetUrls = buildProvisioningTargetUrls({
+    rawTargets: payload?.runtimeTargets || mcuConnectionState.wifi.targets,
+    protocol,
+    port,
+    path: WIFI_PROVISION_CONFIG_PATH,
+  });
+  const targetUrls = Array.from(
+    new Set([...primaryTargetUrls, ...runtimeTargetUrls]),
+  );
   const normalizedSsid = String(payload?.ssid || '').trim();
   const normalizedPassword = String(payload?.password || '').trim();
   const normalizedDeviceId = String(payload?.deviceId || '').trim();
@@ -3684,6 +3693,8 @@ ipcMain.handle('mcu:provision-wifi', async (event, payload) => {
   }
 
   writeMcuLog('mcu.wifi.provision.request', {
+    primaryTargets: primaryTargetUrls,
+    runtimeTargets: runtimeTargetUrls,
     targets: targetUrls,
     protocol,
     port,
@@ -3764,7 +3775,7 @@ ipcMain.handle('mcu:provision-wifi', async (event, payload) => {
       'Не удалось выполнить первичную настройку ни для одной платы';
     if (
       /(таймаут|ehostunreach|econnrefused|enotfound)/i.test(provisionError) &&
-      targetUrls.some((targetUrl) => targetUrl.includes('192.168.4.1'))
+      primaryTargetUrls.some((targetUrl) => targetUrl.includes('192.168.4.1'))
     ) {
       provisionError +=
         '. Плата, вероятно, не в AP-режиме первичной настройки (WEMOS-PROV-...).';
@@ -3774,6 +3785,8 @@ ipcMain.handle('mcu:provision-wifi', async (event, payload) => {
   writeMcuLog(
     'mcu.wifi.provision.result',
     {
+      primaryTargets: primaryTargetUrls,
+      runtimeTargetCandidates: runtimeTargetUrls,
       targets: targetUrls,
       successfulTargets,
       runtimeTargets,
@@ -3802,12 +3815,21 @@ ipcMain.handle('mcu:provision-clear', async (event, payload) => {
     DEFAULT_WIFI_TIMEOUT_MS,
     200,
   );
-  const targetUrls = buildProvisioningTargetUrls({
+  const primaryTargetUrls = buildProvisioningTargetUrls({
     rawTargets: payload?.targets,
     protocol,
     port,
     path: WIFI_PROVISION_CLEAR_PATH,
   });
+  const runtimeTargetUrls = buildProvisioningTargetUrls({
+    rawTargets: payload?.runtimeTargets || mcuConnectionState.wifi.targets,
+    protocol,
+    port,
+    path: WIFI_PROVISION_CLEAR_PATH,
+  });
+  const targetUrls = Array.from(
+    new Set([...primaryTargetUrls, ...runtimeTargetUrls]),
+  );
 
   if (!targetUrls.length) {
     return {
@@ -3855,6 +3877,8 @@ ipcMain.handle('mcu:provision-clear', async (event, payload) => {
   writeMcuLog(
     'mcu.wifi.provision.clear.result',
     {
+      primaryTargets: primaryTargetUrls,
+      runtimeTargets: runtimeTargetUrls,
       successfulTargets,
       failedTargets,
     },

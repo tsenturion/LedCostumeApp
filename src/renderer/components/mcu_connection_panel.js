@@ -448,6 +448,7 @@ function McuConnectionPanel({
 
     const result = await mcu.provisionWifi({
       targets: provisionTargets,
+      runtimeTargets: String(wifiSettings?.targets || ''),
       protocol: String(wifiSettings?.protocol || 'http'),
       port: Number(wifiSettings?.port || 80),
       timeoutMs: Number(wifiSettings?.timeoutMs || 2500),
@@ -510,6 +511,7 @@ function McuConnectionPanel({
     toast,
     wifiSettings?.port,
     wifiSettings?.protocol,
+    wifiSettings?.targets,
     wifiSettings?.timeoutMs,
   ]);
 
@@ -687,6 +689,7 @@ function McuConnectionPanel({
 
     const result = await mcu.clearProvisioning({
       targets: provisionTargets,
+      runtimeTargets: String(wifiSettings?.targets || ''),
       protocol: String(wifiSettings?.protocol || 'http'),
       port: Number(wifiSettings?.port || 80),
       timeoutMs: Number(wifiSettings?.timeoutMs || 2500),
@@ -723,6 +726,7 @@ function McuConnectionPanel({
     toast,
     wifiSettings?.port,
     wifiSettings?.protocol,
+    wifiSettings?.targets,
     wifiSettings?.timeoutMs,
   ]);
 
