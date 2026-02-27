@@ -90,6 +90,13 @@ function McuConnectionPanel({
   const [isManualDiscoveringWifi, setIsManualDiscoveringWifi] = useState(false);
   const [manualDiscoverySecondsLeft, setManualDiscoverySecondsLeft] =
     useState(0);
+  const [wifiDiscoveryState, setWifiDiscoveryState] = useState({
+    status: 'idle',
+    targets: [],
+    scannedHosts: 0,
+    error: '',
+    updatedAt: '',
+  });
   const discoverInFlightRef = useRef(false);
   const isProvisioningMode =
     isWifiTransport && String(wifiUiMode) === 'provisioning';
@@ -100,6 +107,19 @@ function McuConnectionPanel({
     isManualDiscoveringWifi ||
     isAutoDiscoveringWifi ||
     Boolean(mcu?.isDiscoveringWifiTargets);
+  const discoveryBadgeByStatus = {
+    idle: { colorScheme: 'gray', label: 'Не запускался' },
+    searching: { colorScheme: 'blue', label: 'Идет поиск' },
+    found: { colorScheme: 'green', label: 'Найдено' },
+    'not-found': { colorScheme: 'orange', label: 'Не найдено' },
+    error: { colorScheme: 'red', label: 'Ошибка' },
+  };
+  const discoveryBadge =
+    discoveryBadgeByStatus[wifiDiscoveryState.status] ||
+    discoveryBadgeByStatus.idle;
+  const discoveryUpdatedAt = hasPath(wifiDiscoveryState.updatedAt)
+    ? new Date(wifiDiscoveryState.updatedAt).toLocaleTimeString('ru-RU')
+    : '';
 
   const handleRefreshPorts = useCallback(async () => {
     if (isWifiTransport) {
@@ -518,6 +538,13 @@ function McuConnectionPanel({
   const handleDiscoverWifiTargets = useCallback(
     async (isAutoMode = false) => {
       if (!mcu?.discoverWifiTargets) {
+        setWifiDiscoveryState({
+          status: 'error',
+          targets: [],
+          scannedHosts: 0,
+          error: 'MCU API недоступен',
+          updatedAt: new Date().toISOString(),
+        });
         if (!isAutoMode) {
           toast({
             title: 'MCU API недоступен',
@@ -540,6 +567,12 @@ function McuConnectionPanel({
       }
 
       discoverInFlightRef.current = true;
+      setWifiDiscoveryState((prevState) => ({
+        ...prevState,
+        status: 'searching',
+        error: '',
+        updatedAt: new Date().toISOString(),
+      }));
       if (!isAutoMode) {
         setManualDiscoverySecondsLeft(WIFI_DISCOVERY_TIMEOUT_SECONDS);
         setIsManualDiscoveringWifi(true);
@@ -577,7 +610,15 @@ function McuConnectionPanel({
             .map((entry) => String(entry || '').trim())
             .filter((entry) => hasPath(entry))
         : [];
+      const scannedHosts = Number(result?.scannedHosts || 0);
       if (result?.success && discoveredTargets.length > 0) {
+        setWifiDiscoveryState({
+          status: 'found',
+          targets: discoveredTargets,
+          scannedHosts,
+          error: '',
+          updatedAt: new Date().toISOString(),
+        });
         if (typeof onChangeWifiTargets === 'function') {
           onChangeWifiTargets(discoveredTargets.join(', '));
         }
@@ -592,6 +633,13 @@ function McuConnectionPanel({
         return result;
       }
 
+      setWifiDiscoveryState({
+        status: result?.error ? 'error' : 'not-found',
+        targets: [],
+        scannedHosts,
+        error: hasPath(result?.error) ? String(result.error) : '',
+        updatedAt: new Date().toISOString(),
+      });
       if (!isAutoMode) {
         toast({
           title: 'Wi-Fi узлы не найдены',
@@ -928,6 +976,59 @@ function McuConnectionPanel({
                     Идет автообнаружение Wi-Fi узлов...
                   </Text>
                 ) : null}
+                <Box
+                  mt={2}
+                  borderWidth="1px"
+                  borderColor="slate.200"
+                  borderRadius="md"
+                  p={2}
+                  bg="slate.50"
+                >
+                  <Stack spacing={1}>
+                    <HStack justifyContent="space-between">
+                      <Text fontSize="xs" fontWeight="600">
+                        Результат автообнаружения
+                      </Text>
+                      <Badge colorScheme={discoveryBadge.colorScheme}>
+                        {discoveryBadge.label}
+                      </Badge>
+                    </HStack>
+                    {discoveryUpdatedAt ? (
+                      <Text fontSize="xs" color="slate.500">
+                        Обновлено: {discoveryUpdatedAt}
+                      </Text>
+                    ) : null}
+                    {wifiDiscoveryState.status === 'searching' ? (
+                      <Text fontSize="xs" color="slate.600">
+                        Выполняется поиск устройств в локальной сети...
+                      </Text>
+                    ) : null}
+                    {wifiDiscoveryState.status === 'found' ? (
+                      <Text fontSize="xs" color="green.700">
+                        Найдено IP: {wifiDiscoveryState.targets.join(', ')}
+                      </Text>
+                    ) : null}
+                    {wifiDiscoveryState.status === 'not-found' ? (
+                      <Text fontSize="xs" color="orange.700">
+                        Устройства не найдены
+                        {wifiDiscoveryState.scannedHosts > 0
+                          ? ` (проверено хостов: ${wifiDiscoveryState.scannedHosts})`
+                          : ''}
+                        .
+                      </Text>
+                    ) : null}
+                    {wifiDiscoveryState.status === 'error' ? (
+                      <Text fontSize="xs" color="red.700">
+                        {wifiDiscoveryState.error || 'Ошибка автообнаружения'}
+                      </Text>
+                    ) : null}
+                    {wifiDiscoveryState.status === 'idle' ? (
+                      <Text fontSize="xs" color="slate.600">
+                        Поиск еще не запускался
+                      </Text>
+                    ) : null}
+                  </Stack>
+                </Box>
               </FormControl>
               <SimpleGrid columns={{ base: 1, md: 3 }} spacing={2}>
                 <FormControl>
