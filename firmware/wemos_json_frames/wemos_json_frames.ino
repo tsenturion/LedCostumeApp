@@ -246,6 +246,25 @@ void applyFrameDelayIfNeeded() {
   }
 }
 
+void applyChannelLedCounts(JsonObject counts) {
+  if (counts.isNull()) {
+    return;
+  }
+
+  for (JsonPair countPair : counts) {
+    const String channelName = String(countPair.key().c_str());
+    const int channelIndex = channelIndexByName(channelName);
+    if (channelIndex < 0) {
+      continue;
+    }
+    const uint16_t nextLedCount =
+      static_cast<uint16_t>(countPair.value().as<int>());
+    if (nextLedCount > 0 && nextLedCount <= LEDS_PER_CHANNEL) {
+      channelLedCounts[channelIndex] = nextLedCount;
+    }
+  }
+}
+
 void handleStart(JsonDocument& doc) {
   const String mode = String(doc["mode"] | "upload");
   streamPlayMode = mode == "play";
@@ -255,20 +274,7 @@ void handleStart(JsonDocument& doc) {
   }
   lastFrameAppliedAt = millis();
 
-  JsonObject counts = doc["channelLedCounts"];
-  if (!counts.isNull()) {
-    for (JsonPair countPair : counts) {
-      const String channelName = String(countPair.key().c_str());
-      const int channelIndex = channelIndexByName(channelName);
-      if (channelIndex < 0) {
-        continue;
-      }
-      const uint16_t nextLedCount = static_cast<uint16_t>(countPair.value().as<int>());
-      if (nextLedCount > 0 && nextLedCount <= LEDS_PER_CHANNEL) {
-        channelLedCounts[channelIndex] = nextLedCount;
-      }
-    }
-  }
+  applyChannelLedCounts(doc["channelLedCounts"]);
 
   setAllLedsColor(CRGB::Black);
   FastLED.show();
@@ -297,6 +303,7 @@ void handleEnd() {
 }
 
 void handleTestLed(JsonDocument& doc) {
+  applyChannelLedCounts(doc["channelLedCounts"]);
   JsonObject frameChannels = resolveFrameChannels(doc);
   if (!frameChannels.isNull()) {
     applyFrameChannels(frameChannels);
