@@ -379,6 +379,8 @@ void readSerialLines() {
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
   FastLED.setBrightness(255);
+  // Отключаем dithering, чтобы убрать мерцание и дрожание оттенков.
+  FastLED.setDither(0);
   FastLED.clear(true);
 
   FastLED.addLeds<WS2812B, PIN_CHANNEL_1, GRB>(strip1, LEDS_PER_CHANNEL);

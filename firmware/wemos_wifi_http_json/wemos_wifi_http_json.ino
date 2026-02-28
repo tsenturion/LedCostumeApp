@@ -770,6 +770,8 @@ void setup() {
     LED_SUPPLY_VOLTS,
     LED_MAX_MILLIAMPS
   );
+  // Отключаем dithering для стабильной цветопередачи на низкой яркости.
+  FastLED.setDither(0);
   applyBrightnessPercent(DEFAULT_BRIGHTNESS_PERCENT);
   setAllLedsColor(CRGB::Black);
   showLedsStable();

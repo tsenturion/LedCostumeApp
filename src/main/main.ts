@@ -4587,10 +4587,13 @@ ipcMain.handle(
         normalizedDeviceConfig.ledBrightnessPercent,
         DEFAULT_LED_BRIGHTNESS_PERCENT,
       );
-      const compiledRows = applyBrightnessToCompiledRows({
-        rows: compiledScenario.rows,
-        brightnessPercent: ledBrightnessPercent,
-      });
+      const compiledRows =
+        activeTransport === MCU_TRANSPORT_WIFI
+          ? compiledScenario.rows
+          : applyBrightnessToCompiledRows({
+              rows: compiledScenario.rows,
+              brightnessPercent: ledBrightnessPercent,
+            });
       const compilationWarnings = [...compiledScenario.warnings];
       if (!compiledScenario.rows.length) {
         const compileError =
@@ -5097,6 +5100,8 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     testColorHex,
     ledBrightnessPercent,
   );
+  const outboundTestColorHex =
+    activeTransport === MCU_TRANSPORT_WIFI ? testColorHex : appliedTestColorHex;
 
   writeMcuLog('mcu.test-led.request', {
     transport: activeTransport,
@@ -5104,7 +5109,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     protocolMode,
     usbDispatchMode,
     color: testColorHex,
-    appliedColor: appliedTestColorHex,
+    appliedColor: outboundTestColorHex,
     ledBrightnessPercent,
   });
 
@@ -5128,7 +5133,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
   }
 
   const compiledRow = buildTestLedFrameRow({
-    colorHex: appliedTestColorHex,
+    colorHex: outboundTestColorHex,
     frameMs: LED_FRAME_MS,
   });
 
@@ -5161,7 +5166,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
           channelLedCounts: compiledRow.channelLedCounts,
           channels: compiledRow.frames[0],
           frame: compiledRow.frames[0],
-          color: appliedTestColorHex,
+          color: outboundTestColorHex,
         };
         const payloadText = JSON.stringify(payload);
         const transferResult = await transmitPayloadToWifiTarget({
@@ -5206,7 +5211,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
             channelLedCounts: compiledRow.channelLedCounts,
             channels: compiledRow.frames[0],
             frame: compiledRow.frames[0],
-            color: appliedTestColorHex,
+            color: outboundTestColorHex,
           };
           const payloadText = JSON.stringify(payload);
           const transferResult = await transmitPayloadToSerialWindows({
@@ -5279,7 +5284,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
         protocolMode,
         usbDispatchMode,
         color: testColorHex,
-        appliedColor: appliedTestColorHex,
+        appliedColor: outboundTestColorHex,
         ledBrightnessPercent,
         failedPorts,
       },
@@ -5307,7 +5312,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
         protocolMode,
         usbDispatchMode,
         color: testColorHex,
-        appliedColor: appliedTestColorHex,
+        appliedColor: outboundTestColorHex,
         ledBrightnessPercent,
         frameMs: compiledRow.frameMs,
         channelLedCounts: compiledRow.channelLedCounts,
@@ -5325,7 +5330,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     protocolMode,
     usbDispatchMode,
     color: testColorHex,
-    appliedColor: appliedTestColorHex,
+    appliedColor: outboundTestColorHex,
     ledBrightnessPercent,
     sentPorts: sentPorts.map((entry) => entry.portPath),
     failedPorts,
@@ -5337,7 +5342,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     transport: activeTransport,
     protocolMode,
     usbDispatchMode,
-    color: `#${appliedTestColorHex}`,
+    color: `#${outboundTestColorHex}`,
     requestedColor: `#${testColorHex}`,
     ledBrightnessPercent,
     sentPorts: sentPorts.map((entry) => entry.portPath),
