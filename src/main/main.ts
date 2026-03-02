@@ -62,6 +62,8 @@ const DEFAULT_WIFI_PORT = 80;
 const DEFAULT_WIFI_CONNECT_PATH = '/status';
 const DEFAULT_WIFI_SEND_PATH = '/scenario';
 const DEFAULT_WIFI_TIMEOUT_MS = 2500;
+const WIFI_TEST_LED_REPEAT_COUNT = 2;
+const WIFI_TEST_LED_REPEAT_DELAY_MS = 35;
 const DEFAULT_WIFI_DISCOVERY_TIMEOUT_MS = 220;
 const DEFAULT_WIFI_DISCOVERY_MAX_HOSTS = 512;
 const DEFAULT_WIFI_DISCOVERY_CONCURRENCY = 48;
@@ -5136,6 +5138,12 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     color: testColorHex,
     appliedColor: outboundTestColorHex,
     ledBrightnessPercent,
+    wifiRepeatCount:
+      activeTransport === MCU_TRANSPORT_WIFI ? WIFI_TEST_LED_REPEAT_COUNT : 1,
+    wifiRepeatDelayMs:
+      activeTransport === MCU_TRANSPORT_WIFI
+        ? WIFI_TEST_LED_REPEAT_DELAY_MS
+        : 0,
   });
 
   if (
@@ -5194,10 +5202,29 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
           color: outboundTestColorHex,
         };
         const payloadText = JSON.stringify(payload);
-        const transferResult = await transmitPayloadToWifiTarget({
-          target: targetNode,
-          payloadText,
-        });
+        const repeatIndexes = Array.from(
+          { length: WIFI_TEST_LED_REPEAT_COUNT },
+          (_, index) => index,
+        );
+        // Повторяем тестовый пакет, чтобы устранить редкие неполные обновления
+        // первого кадра при работе FastLED одновременно с Wi-Fi стеком ESP8266.
+        const repeatResults = await mapSequential(
+          repeatIndexes,
+          async (_index, attempt) => {
+            const nextResult = await transmitPayloadToWifiTarget({
+              target: targetNode,
+              payloadText,
+            });
+            if (attempt < repeatIndexes.length - 1) {
+              await sleepMs(WIFI_TEST_LED_REPEAT_DELAY_MS);
+            }
+            return nextResult;
+          },
+        );
+        const transferResult = repeatResults[repeatResults.length - 1] ?? {
+          success: false,
+          error: 'Не удалось отправить тест LED по Wi-Fi',
+        };
         return {
           portPath: targetNode.id,
           transferResult,

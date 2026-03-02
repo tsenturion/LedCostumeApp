@@ -1,6 +1,7 @@
 #include <ArduinoJson.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
+#include <user_interface.h>
 #define FASTLED_ALLOW_INTERRUPTS 0
 #define FASTLED_INTERRUPT_RETRY_COUNT 0
 #include <FastLED.h>
@@ -30,6 +31,8 @@ static const uint16_t DEFAULT_FRAME_MS = 200;
 static const uint8_t DEFAULT_BRIGHTNESS_PERCENT = 35;
 static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
 static const uint32_t WIFI_RETRY_INTERVAL_MS = 5000;
+static const bool FORCE_CPU_160_MHZ = true;
+static const uint8_t LED_SHOW_REPEAT_COUNT = 2;
 
 static const char* WIFI_CONFIG_FILE_PATH = "/wifi_config.json";
 static const char* PROVISION_AP_PASSWORD = "ledcostume";
@@ -163,8 +166,12 @@ void setAllLedsColor(const CRGB& color) {
 }
 
 void showLedsStable() {
-  // Один show дает более стабильную цветопередачу в Wi-Fi режиме.
-  FastLED.show();
+  // Двойной show снижает риск частично примененного кадра на ESP8266+Wi-Fi.
+  for (uint8_t pass = 0; pass < LED_SHOW_REPEAT_COUNT; pass++) {
+    FastLED.show();
+    delayMicroseconds(80);
+  }
+  delay(0);
 }
 
 void applyChannelLedCounts(JsonObject countsObject) {
@@ -418,6 +425,7 @@ bool connectToWifiStation(const String& ssid,
                           const String& password,
                           uint32_t timeoutMs) {
   WiFi.mode(WIFI_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.begin(ssid.c_str(), password.c_str());
 
   const uint32_t startedAt = millis();
@@ -434,6 +442,7 @@ void startProvisioningApMode() {
   provisionApSsid = String("WEMOS-PROV-") + chipId;
 
   WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.softAP(provisionApSsid.c_str(), PROVISION_AP_PASSWORD);
   provisioningMode = true;
 }
@@ -519,10 +528,13 @@ void handleEnd() {
 void handleTestLed(JsonDocument& doc) {
   applyBrightnessFromJson(doc);
   applyChannelLedCounts(doc["channelLedCounts"]);
-  // В тесте берем цвет только из поля color, чтобы исключить влияние
-  // структуры кадра на результат проверки цветовых каналов.
-  const String colorHex = extractColorToken(doc["color"]);
-  setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
+  JsonObject frameChannels = resolveFrameChannels(doc);
+  if (!frameChannels.isNull()) {
+    applyFrameChannels(frameChannels);
+  } else {
+    const String colorHex = extractColorToken(doc["color"]);
+    setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
+  }
   showLedsStable();
   sendJsonResponse(true, "test-led", "Цвет применен", 200);
 }
@@ -780,6 +792,11 @@ void setupHttpServer() {
 
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
+  WiFi.persistent(false);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  if (FORCE_CPU_160_MHZ && system_get_cpu_freq() < 160) {
+    system_update_cpu_freq(SYS_CPU_160MHZ);
+  }
 
   FastLED.addLeds<WS2812B, PIN_CHANNEL_1, LED_COLOR_ORDER>(
     strip1,
