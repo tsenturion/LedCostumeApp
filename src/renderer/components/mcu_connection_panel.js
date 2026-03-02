@@ -383,12 +383,16 @@ function McuConnectionPanel({
 
     toast({
       title: 'Тест LED отправлен',
-      description:
+      description: [
         Array.isArray(result.sentPorts) && result.sentPorts.length > 0
           ? `Порты: ${result.sentPorts.join(', ')}`
           : result.portPath || 'Команда отправлена',
+        hasPath(result?.warning) ? String(result.warning) : '',
+      ]
+        .filter((entry) => hasPath(entry))
+        .join('\n'),
       status: 'success',
-      duration: 2000,
+      duration: hasPath(result?.warning) ? 4200 : 2000,
     });
   }, [
     allowD0,

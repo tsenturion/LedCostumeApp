@@ -6,10 +6,15 @@
 #include <FastLED.h>
 #include <LittleFS.h>
 
+// Порядок цветовых каналов ленты. Для большинства WS2812B это GRB.
+// Если красный/синий отображаются некорректно, временно проверьте RGB.
+#define LED_COLOR_ORDER GRB
+
 static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.5";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
@@ -23,8 +28,6 @@ static const uint8_t PIN_CHANNEL_5 = D1;
 
 static const uint16_t DEFAULT_FRAME_MS = 200;
 static const uint8_t DEFAULT_BRIGHTNESS_PERCENT = 35;
-static const uint8_t LED_SUPPLY_VOLTS = 5;
-static const uint16_t LED_MAX_MILLIAMPS = 450;
 static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
 static const uint32_t WIFI_RETRY_INTERVAL_MS = 5000;
 
@@ -60,6 +63,24 @@ String runtimeDeviceId = DEVICE_ID;
 String activeSsid = "";
 String activePassword = "";
 String provisionApSsid = "";
+
+const char* getLedColorOrderName() {
+#if LED_COLOR_ORDER == GRB
+  return "GRB";
+#elif LED_COLOR_ORDER == RGB
+  return "RGB";
+#elif LED_COLOR_ORDER == BRG
+  return "BRG";
+#elif LED_COLOR_ORDER == RBG
+  return "RBG";
+#elif LED_COLOR_ORDER == GBR
+  return "GBR";
+#elif LED_COLOR_ORDER == BGR
+  return "BGR";
+#else
+  return "UNKNOWN";
+#endif
+}
 
 uint8_t hexNibble(char c) {
   if (c >= '0' && c <= '9') {
@@ -142,9 +163,7 @@ void setAllLedsColor(const CRGB& color) {
 }
 
 void showLedsStable() {
-  // Повторный show снижает вероятность визуальных артефактов на ESP8266+Wi-Fi.
-  FastLED.show();
-  delayMicroseconds(250);
+  // Один show дает более стабильную цветопередачу в Wi-Fi режиме.
   FastLED.show();
 }
 
@@ -445,6 +464,8 @@ void sendJsonResponse(bool ok,
   responseDoc["apSsid"] = provisionApSsid;
   responseDoc["apIp"] = WiFi.softAPIP().toString();
   responseDoc["brightnessPercent"] = currentBrightnessPercent;
+  responseDoc["firmwareBuild"] = FIRMWARE_BUILD;
+  responseDoc["ledColorOrder"] = getLedColorOrderName();
   if (frameIndex >= 0) {
     responseDoc["index"] = frameIndex;
   }
@@ -498,13 +519,10 @@ void handleEnd() {
 void handleTestLed(JsonDocument& doc) {
   applyBrightnessFromJson(doc);
   applyChannelLedCounts(doc["channelLedCounts"]);
-  JsonObject frameChannels = resolveFrameChannels(doc);
-  if (!frameChannels.isNull()) {
-    applyFrameChannels(frameChannels);
-  } else {
-    const String colorHex = extractColorToken(doc["color"]);
-    setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
-  }
+  // В тесте берем цвет только из поля color, чтобы исключить влияние
+  // структуры кадра на результат проверки цветовых каналов.
+  const String colorHex = extractColorToken(doc["color"]);
+  setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
   showLedsStable();
   sendJsonResponse(true, "test-led", "Цвет применен", 200);
 }
@@ -566,6 +584,8 @@ void handleStatusGet() {
   statusDoc["uptimeMs"] = millis();
   statusDoc["freeHeap"] = ESP.getFreeHeap();
   statusDoc["brightnessPercent"] = currentBrightnessPercent;
+  statusDoc["firmwareBuild"] = FIRMWARE_BUILD;
+  statusDoc["ledColorOrder"] = getLedColorOrderName();
   statusDoc["configStored"] =
     littleFsReady && LittleFS.exists(WIFI_CONFIG_FILE_PATH);
 
@@ -761,15 +781,29 @@ void setupHttpServer() {
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
 
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_1, GRB>(strip1, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_2, GRB>(strip2, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_3, GRB>(strip3, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_4, GRB>(strip4, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_5, GRB>(strip5, LEDS_PER_CHANNEL);
-  FastLED.setMaxPowerInVoltsAndMilliamps(
-    LED_SUPPLY_VOLTS,
-    LED_MAX_MILLIAMPS
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_1, LED_COLOR_ORDER>(
+    strip1,
+    LEDS_PER_CHANNEL
   );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_2, LED_COLOR_ORDER>(
+    strip2,
+    LEDS_PER_CHANNEL
+  );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_3, LED_COLOR_ORDER>(
+    strip3,
+    LEDS_PER_CHANNEL
+  );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_4, LED_COLOR_ORDER>(
+    strip4,
+    LEDS_PER_CHANNEL
+  );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_5, LED_COLOR_ORDER>(
+    strip5,
+    LEDS_PER_CHANNEL
+  );
+  // Без цветовой коррекции проще диагностировать реальные RGB-каналы ленты.
+  FastLED.setCorrection(UncorrectedColor);
+  FastLED.setTemperature(UncorrectedTemperature);
   // Отключаем dithering для стабильной цветопередачи на низкой яркости.
   FastLED.setDither(0);
   applyBrightnessPercent(DEFAULT_BRIGHTNESS_PERCENT);

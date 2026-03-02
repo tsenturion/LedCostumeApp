@@ -1,6 +1,10 @@
 #include <ArduinoJson.h>
 #include <FastLED.h>
 
+// Порядок цветовых каналов ленты. Для большинства WS2812B это GRB.
+// Если цвета неверные, попробуйте RGB/BRG/RBG/GBR/BGR.
+#define LED_COLOR_ORDER GRB
+
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
 static const uint16_t LEDS_PER_CHANNEL = 10;
@@ -383,11 +387,26 @@ void setup() {
   FastLED.setDither(0);
   FastLED.clear(true);
 
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_1, GRB>(strip1, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_2, GRB>(strip2, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_3, GRB>(strip3, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_4, GRB>(strip4, LEDS_PER_CHANNEL);
-  FastLED.addLeds<WS2812B, PIN_CHANNEL_5, GRB>(strip5, LEDS_PER_CHANNEL);
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_1, LED_COLOR_ORDER>(
+    strip1,
+    LEDS_PER_CHANNEL
+  );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_2, LED_COLOR_ORDER>(
+    strip2,
+    LEDS_PER_CHANNEL
+  );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_3, LED_COLOR_ORDER>(
+    strip3,
+    LEDS_PER_CHANNEL
+  );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_4, LED_COLOR_ORDER>(
+    strip4,
+    LEDS_PER_CHANNEL
+  );
+  FastLED.addLeds<WS2812B, PIN_CHANNEL_5, LED_COLOR_ORDER>(
+    strip5,
+    LEDS_PER_CHANNEL
+  );
 
   setAllLedsColor(CRGB::Black);
   FastLED.show();

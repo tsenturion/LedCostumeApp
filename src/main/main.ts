@@ -5013,11 +5013,36 @@ ipcMain.handle(
         responsesReceived.length === 0
           ? 'Данные записаны в COM-порт, но ответ от прошивки не получен. Проверьте поддержку протокола приложения в прошивке и питание устройства.'
           : '';
+      const wifiFirmwareBuildWarning = (() => {
+        if (activeTransport !== MCU_TRANSPORT_WIFI) {
+          return '';
+        }
+        const parsedResponses = sentPorts
+          .map((sentPort) => tryParseJsonText(sentPort.response))
+          .filter(
+            (responseJson) =>
+              Boolean(responseJson) && typeof responseJson === 'object',
+          );
+        if (!parsedResponses.length) {
+          return '';
+        }
+        const hasFirmwareBuild = parsedResponses.some((responseJson) =>
+          isValidPath((responseJson as any)?.firmwareBuild),
+        );
+        if (hasFirmwareBuild) {
+          return '';
+        }
+        return 'Ответ МК не содержит firmwareBuild. Возможно залита устаревшая версия прошивки, не соответствующая текущему приложению.';
+      })();
       const compileWarningsPreview =
         compilationWarnings.length > 0
           ? `Предупреждения компиляции:\n${compilationWarnings.slice(0, 5).join('\n')}`
           : '';
-      const combinedWarning = [serialNoResponseWarning, compileWarningsPreview]
+      const combinedWarning = [
+        serialNoResponseWarning,
+        wifiFirmwareBuildWarning,
+        compileWarningsPreview,
+      ]
         .filter((warning) => isValidPath(warning))
         .join('\n');
 
@@ -5337,6 +5362,28 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
     auditFilePath,
   });
 
+  const wifiFirmwareBuildWarning = (() => {
+    if (activeTransport !== MCU_TRANSPORT_WIFI) {
+      return '';
+    }
+    const parsedResponses = sentPorts
+      .map((sentPort) => tryParseJsonText(sentPort.response))
+      .filter(
+        (responseJson) =>
+          Boolean(responseJson) && typeof responseJson === 'object',
+      );
+    if (!parsedResponses.length) {
+      return '';
+    }
+    const hasFirmwareBuild = parsedResponses.some((responseJson) =>
+      isValidPath((responseJson as any)?.firmwareBuild),
+    );
+    if (hasFirmwareBuild) {
+      return '';
+    }
+    return 'Ответ МК не содержит firmwareBuild. Возможно залита устаревшая версия прошивки.';
+  })();
+
   return {
     success: true,
     transport: activeTransport,
@@ -5356,6 +5403,7 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
       .map((sentPort) => sentPort.response)
       .filter((responseText) => isValidPath(responseText))
       .join('\n'),
+    warning: wifiFirmwareBuildWarning,
     auditFilePath,
     status: getMcuStatus(),
   };
