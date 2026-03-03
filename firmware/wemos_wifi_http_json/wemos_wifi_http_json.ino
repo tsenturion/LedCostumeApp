@@ -2,8 +2,6 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
 #include <user_interface.h>
-#define FASTLED_ALLOW_INTERRUPTS 0
-#define FASTLED_INTERRUPT_RETRY_COUNT 0
 #include <FastLED.h>
 #include <LittleFS.h>
 
@@ -15,7 +13,7 @@ static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
-static const char* FIRMWARE_BUILD = "wifi-http-json-v1.6";
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.7";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
@@ -31,8 +29,7 @@ static const uint16_t DEFAULT_FRAME_MS = 200;
 static const uint8_t DEFAULT_BRIGHTNESS_PERCENT = 35;
 static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 20000;
 static const uint32_t WIFI_RETRY_INTERVAL_MS = 5000;
-static const bool FORCE_CPU_160_MHZ = true;
-static const uint8_t LED_SHOW_REPEAT_COUNT = 2;
+static const bool FORCE_CPU_160_MHZ = false;
 
 static const char* WIFI_CONFIG_FILE_PATH = "/wifi_config.json";
 static const char* PROVISION_AP_PASSWORD = "ledcostume";
@@ -166,12 +163,22 @@ void setAllLedsColor(const CRGB& color) {
 }
 
 void showLedsStable() {
-  // Двойной show снижает риск частично примененного кадра на ESP8266+Wi-Fi.
-  for (uint8_t pass = 0; pass < LED_SHOW_REPEAT_COUNT; pass++) {
-    FastLED.show();
-    delayMicroseconds(80);
-  }
+  // Поведение совпадает с self-test: один show на кадр.
+  FastLED.show();
   delay(0);
+}
+
+void prepareLedPinsSafeState() {
+  pinMode(PIN_CHANNEL_1, OUTPUT);
+  pinMode(PIN_CHANNEL_2, OUTPUT);
+  pinMode(PIN_CHANNEL_3, OUTPUT);
+  pinMode(PIN_CHANNEL_4, OUTPUT);
+  pinMode(PIN_CHANNEL_5, OUTPUT);
+  digitalWrite(PIN_CHANNEL_1, LOW);
+  digitalWrite(PIN_CHANNEL_2, LOW);
+  digitalWrite(PIN_CHANNEL_3, LOW);
+  digitalWrite(PIN_CHANNEL_4, LOW);
+  digitalWrite(PIN_CHANNEL_5, LOW);
 }
 
 void applyChannelLedCounts(JsonObject countsObject) {
@@ -530,6 +537,9 @@ void handleTestLed(JsonDocument& doc) {
   // Для теста LED используем только поле color, чтобы исключить влияние
   // разбора кадров и проверить чисто канал вывода в ленты.
   const String colorHex = extractColorToken(doc["color"]);
+  setAllLedsColor(CRGB::Black);
+  showLedsStable();
+  delay(6);
   setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
   showLedsStable();
   sendJsonResponse(true, "test-led", "Цвет применен", 200);
@@ -788,11 +798,11 @@ void setupHttpServer() {
 
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
-  WiFi.persistent(false);
-  WiFi.setSleepMode(WIFI_NONE_SLEEP);
   if (FORCE_CPU_160_MHZ && system_get_cpu_freq() < 160) {
     system_update_cpu_freq(SYS_CPU_160MHZ);
   }
+  prepareLedPinsSafeState();
+  delay(20);
 
   FastLED.addLeds<WS2812B, PIN_CHANNEL_1, LED_COLOR_ORDER>(
     strip1,
@@ -820,8 +830,14 @@ void setup() {
   // Отключаем dithering для стабильной цветопередачи на низкой яркости.
   FastLED.setDither(0);
   applyBrightnessPercent(DEFAULT_BRIGHTNESS_PERCENT);
-  setAllLedsColor(CRGB::Black);
-  showLedsStable();
+  for (uint8_t pass = 0; pass < 3; pass++) {
+    setAllLedsColor(CRGB::Black);
+    showLedsStable();
+    delay(15);
+  }
+
+  WiFi.persistent(false);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
 
   littleFsReady = LittleFS.begin();
 
