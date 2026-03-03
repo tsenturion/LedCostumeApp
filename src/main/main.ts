@@ -5194,11 +5194,9 @@ ipcMain.handle('mcu:test-led', async (event, { color, deviceConfig }) => {
           protocolVersion: 1,
           protocolMode,
           type: 'test-led',
-          frameMs: compiledRow.frameMs,
+          // В Wi-Fi тесте отправляем минимальный payload без кадров,
+          // чтобы изолировать диагностику цвета от JSON-парсинга frame/channels.
           brightnessPercent: ledBrightnessPercent,
-          channelLedCounts: compiledRow.channelLedCounts,
-          channels: compiledRow.frames[0],
-          frame: compiledRow.frames[0],
           color: outboundTestColorHex,
         };
         const payloadText = JSON.stringify(payload);

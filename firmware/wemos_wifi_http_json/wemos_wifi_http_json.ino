@@ -15,7 +15,7 @@ static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
-static const char* FIRMWARE_BUILD = "wifi-http-json-v1.5";
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.6";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
@@ -527,14 +527,10 @@ void handleEnd() {
 
 void handleTestLed(JsonDocument& doc) {
   applyBrightnessFromJson(doc);
-  applyChannelLedCounts(doc["channelLedCounts"]);
-  JsonObject frameChannels = resolveFrameChannels(doc);
-  if (!frameChannels.isNull()) {
-    applyFrameChannels(frameChannels);
-  } else {
-    const String colorHex = extractColorToken(doc["color"]);
-    setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
-  }
+  // Для теста LED используем только поле color, чтобы исключить влияние
+  // разбора кадров и проверить чисто канал вывода в ленты.
+  const String colorHex = extractColorToken(doc["color"]);
+  setAllLedsColor(parseHexColor(colorHex.length() > 0 ? colorHex : "FF5500"));
   showLedsStable();
   sendJsonResponse(true, "test-led", "Цвет применен", 200);
 }
