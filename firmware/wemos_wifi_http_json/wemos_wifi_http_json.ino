@@ -13,7 +13,7 @@ static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
-static const char* FIRMWARE_BUILD = "wifi-http-json-v1.7";
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.8";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
@@ -515,6 +515,13 @@ void handleFrame(JsonDocument& doc) {
     return;
   }
 
+  // В режиме upload только принимаем кадры, без вывода на ленту.
+  if (!streamPlayMode) {
+    const int frameIndex = doc["index"] | -1;
+    sendJsonResponse(true, "frame", "Кадр принят", 200, frameIndex);
+    return;
+  }
+
   applyFrameDelayIfNeeded();
   applyFrameChannels(channels);
   showLedsStable();
@@ -573,6 +580,9 @@ void handleFullScenario(JsonDocument& doc) {
     }
     JsonObject frameChannels = resolveScenarioFrameChannels(frameObject);
     if (frameChannels.isNull()) {
+      continue;
+    }
+    if (!streamPlayMode) {
       continue;
     }
     applyFrameDelayIfNeeded();

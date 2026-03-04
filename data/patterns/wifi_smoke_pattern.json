@@ -1,0 +1,110 @@
+{
+  "id": "wifi-smoke-pattern-01",
+  "costume": {
+    "filename": "data/costumes/wemos_suit_01.json"
+  },
+  "pattern": {
+    "seqs": [
+      {
+        "id": "seq_head",
+        "leds": [
+          "head_front_0",
+          "head_front_1",
+          "head_front_2",
+          "head_front_3",
+          "head_front_4",
+          "head_front_5",
+          "head_front_6",
+          "head_front_7",
+          "head_front_8",
+          "head_front_9"
+        ],
+        "sequence": [
+          { "start": 0, "end": 2000, "color": "#FF0000" },
+          { "start": 2000, "end": 4000, "color": "#00FF00" },
+          { "start": 4000, "end": 6000, "color": "#0000FF" }
+        ]
+      },
+      {
+        "id": "seq_body",
+        "leds": [
+          "body_front_0",
+          "body_front_1",
+          "body_front_2",
+          "body_front_3",
+          "body_front_4",
+          "body_front_5",
+          "body_front_6",
+          "body_front_7",
+          "body_front_8",
+          "body_front_9"
+        ],
+        "sequence": [
+          { "start": 0, "end": 2000, "color": "#FF0000" },
+          { "start": 2000, "end": 4000, "color": "#00FF00" },
+          { "start": 4000, "end": 6000, "color": "#0000FF" }
+        ]
+      },
+      {
+        "id": "seq_left",
+        "leds": [
+          "left_hand_front_0",
+          "left_hand_front_1",
+          "left_hand_front_2",
+          "left_hand_front_3",
+          "left_hand_front_4",
+          "left_hand_front_5",
+          "left_hand_front_6",
+          "left_hand_front_7",
+          "left_hand_front_8",
+          "left_hand_front_9"
+        ],
+        "sequence": [
+          { "start": 0, "end": 2000, "color": "#FF0000" },
+          { "start": 2000, "end": 4000, "color": "#00FF00" },
+          { "start": 4000, "end": 6000, "color": "#0000FF" }
+        ]
+      },
+      {
+        "id": "seq_right",
+        "leds": [
+          "right_hand_front_0",
+          "right_hand_front_1",
+          "right_hand_front_2",
+          "right_hand_front_3",
+          "right_hand_front_4",
+          "right_hand_front_5",
+          "right_hand_front_6",
+          "right_hand_front_7",
+          "right_hand_front_8",
+          "right_hand_front_9"
+        ],
+        "sequence": [
+          { "start": 0, "end": 2000, "color": "#FF0000" },
+          { "start": 2000, "end": 4000, "color": "#00FF00" },
+          { "start": 4000, "end": 6000, "color": "#0000FF" }
+        ]
+      },
+      {
+        "id": "seq_legs",
+        "leds": [
+          "legs_front_0",
+          "legs_front_1",
+          "legs_front_2",
+          "legs_front_3",
+          "legs_front_4",
+          "legs_front_5",
+          "legs_front_6",
+          "legs_front_7",
+          "legs_front_8",
+          "legs_front_9"
+        ],
+        "sequence": [
+          { "start": 0, "end": 2000, "color": "#FF0000" },
+          { "start": 2000, "end": 4000, "color": "#00FF00" },
+          { "start": 4000, "end": 6000, "color": "#0000FF" }
+        ]
+      }
+    ]
+  }
+}

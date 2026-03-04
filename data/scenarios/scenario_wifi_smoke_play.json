@@ -1,0 +1,13 @@
+[
+  {
+    "id": "wifi-smoke-row-1",
+    "costume": "data/costumes/wemos_suit_01.json",
+    "patterns": [
+      {
+        "id": "wifi-smoke-pattern-ref-1",
+        "name": "data/patterns/wifi_smoke_pattern.json",
+        "pause_len": 0
+      }
+    ]
+  }
+]
