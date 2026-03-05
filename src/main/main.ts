@@ -2908,6 +2908,54 @@ const applyBrightnessToCompiledRows = ({
   }));
 };
 
+const enforceWemosFixedLedCount = ({
+  rows,
+  fixedLedCount = 10,
+}: {
+  rows: CompiledFrameRow[];
+  fixedLedCount?: number;
+}) => {
+  const safeFixedLedCount = resolvePositiveInteger(fixedLedCount, 10, 1);
+  return rows.map((rowEntry) => {
+    const nextChannelLedCounts = {
+      ...rowEntry.channelLedCounts,
+    };
+    MCU_CHANNEL_IDS.forEach((channelId) => {
+      nextChannelLedCounts[channelId] = safeFixedLedCount;
+    });
+
+    const nextFrames = rowEntry.frames.map((frameEntry) => {
+      const nextFrame: Record<string, string[]> = {};
+      Object.entries(frameEntry || {}).forEach(([channelId, colorTokens]) => {
+        if (!MCU_CHANNEL_IDS.includes(channelId)) {
+          nextFrame[channelId] = Array.isArray(colorTokens)
+            ? [...colorTokens]
+            : [];
+        }
+      });
+
+      MCU_CHANNEL_IDS.forEach((channelId) => {
+        const sourceColors = Array.isArray(frameEntry?.[channelId])
+          ? frameEntry[channelId]
+          : [];
+        nextFrame[channelId] = Array.from(
+          { length: safeFixedLedCount },
+          (_unused, ledIndex) =>
+            normalizeHexColorToken(sourceColors[ledIndex], '000000'),
+        );
+      });
+
+      return nextFrame;
+    });
+
+    return {
+      ...rowEntry,
+      channelLedCounts: nextChannelLedCounts,
+      frames: nextFrames,
+    };
+  });
+};
+
 const compileScenarioRowsToFrames = ({
   scenarioData,
   frameMs,
@@ -4589,7 +4637,7 @@ ipcMain.handle(
         normalizedDeviceConfig.ledBrightnessPercent,
         DEFAULT_LED_BRIGHTNESS_PERCENT,
       );
-      const compiledRows =
+      let compiledRows =
         activeTransport === MCU_TRANSPORT_WIFI
           ? compiledScenario.rows
           : applyBrightnessToCompiledRows({
@@ -4597,6 +4645,29 @@ ipcMain.handle(
               brightnessPercent: ledBrightnessPercent,
             });
       const compilationWarnings = [...compiledScenario.warnings];
+      const shouldEnforceWemosFixedLedCount =
+        normalizedDeviceConfig.boardProfile === WEMOS_BOARD_PROFILE;
+      if (shouldEnforceWemosFixedLedCount) {
+        const hasNonFixedCounts = compiledRows.some((rowEntry) =>
+          MCU_CHANNEL_IDS.some(
+            (channelId) =>
+              resolvePositiveInteger(
+                rowEntry.channelLedCounts[channelId],
+                0,
+                0,
+              ) !== 10,
+          ),
+        );
+        if (hasNonFixedCounts) {
+          compilationWarnings.push(
+            'Для профиля Wemos применена фиксированная длина 10 LED на каждый канал (D8, D7, D6, D5, D1).',
+          );
+        }
+        compiledRows = enforceWemosFixedLedCount({
+          rows: compiledRows,
+          fixedLedCount: 10,
+        });
+      }
       if (!compiledScenario.rows.length) {
         const compileError =
           compilationWarnings[0] ||
@@ -4982,6 +5053,16 @@ ipcMain.handle(
           rowId: row.rowId,
           totalFrames: row.frames.length,
           totalDurationMs: row.totalDurationMs,
+          channelLedCounts: row.channelLedCounts,
+          sampleFrameChannelLengths: MCU_CHANNEL_IDS.reduce(
+            (accumulator, channelId) => ({
+              ...accumulator,
+              [channelId]: Array.isArray(row.frames?.[0]?.[channelId])
+                ? row.frames[0][channelId].length
+                : 0,
+            }),
+            {},
+          ),
         })),
         warnings: compilationWarnings,
         sentPorts: sentPorts.map((sentPort) => ({
