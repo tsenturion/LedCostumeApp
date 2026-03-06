@@ -2,6 +2,10 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
 #include <user_interface.h>
+// Для ESP8266 + WS2812 под активным Wi-Fi: иначе поток может
+// рваться на первых LED из-за прерываний сетевого стека.
+#define FASTLED_ALLOW_INTERRUPTS 0
+#define FASTLED_INTERRUPT_RETRY_COUNT 0
 #include <FastLED.h>
 #include <LittleFS.h>
 
@@ -13,7 +17,7 @@ static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
-static const char* FIRMWARE_BUILD = "wifi-http-json-v1.8";
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.9";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
@@ -491,6 +495,19 @@ void sendJsonResponse(bool ok,
   server.send(statusCode, "application/json; charset=utf-8", responseBody);
 }
 
+void sendFrameResponse(bool ok, int frameIndex, int statusCode) {
+  StaticJsonDocument<160> responseDoc;
+  responseDoc["ok"] = ok;
+  responseDoc["type"] = "frame";
+  if (frameIndex >= 0) {
+    responseDoc["index"] = frameIndex;
+  }
+
+  String responseBody;
+  serializeJson(responseDoc, responseBody);
+  server.send(statusCode, "application/json; charset=utf-8", responseBody);
+}
+
 void handleStart(JsonDocument& doc) {
   const String mode = String(doc["mode"] | "upload");
   streamPlayMode = mode == "play";
@@ -510,15 +527,15 @@ void handleStart(JsonDocument& doc) {
 
 void handleFrame(JsonDocument& doc) {
   JsonObject channels = resolveFrameChannels(doc);
+  const int frameIndex = doc["index"] | -1;
   if (channels.isNull()) {
-    sendJsonResponse(false, "frame", "Отсутствует channels/frame", 400);
+    sendFrameResponse(false, frameIndex, 400);
     return;
   }
 
   // В режиме upload только принимаем кадры, без вывода на ленту.
   if (!streamPlayMode) {
-    const int frameIndex = doc["index"] | -1;
-    sendJsonResponse(true, "frame", "Кадр принят", 200, frameIndex);
+    sendFrameResponse(true, frameIndex, 200);
     return;
   }
 
@@ -527,8 +544,7 @@ void handleFrame(JsonDocument& doc) {
   showLedsStable();
   lastFrameAppliedAt = millis();
 
-  const int frameIndex = doc["index"] | -1;
-  sendJsonResponse(true, "frame", "Кадр применен", 200, frameIndex);
+  sendFrameResponse(true, frameIndex, 200);
 }
 
 void handleEnd() {
