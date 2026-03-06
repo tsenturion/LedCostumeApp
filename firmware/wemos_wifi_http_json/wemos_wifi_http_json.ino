@@ -2,10 +2,6 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
 #include <user_interface.h>
-// Для ESP8266 + WS2812 под активным Wi-Fi: иначе поток может
-// рваться на первых LED из-за прерываний сетевого стека.
-#define FASTLED_ALLOW_INTERRUPTS 0
-#define FASTLED_INTERRUPT_RETRY_COUNT 0
 #include <FastLED.h>
 #include <LittleFS.h>
 
@@ -17,7 +13,7 @@ static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
-static const char* FIRMWARE_BUILD = "wifi-http-json-v1.9";
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.10";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
