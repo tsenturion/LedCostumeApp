@@ -4752,7 +4752,13 @@ ipcMain.handle(
             const transferResult = await transmitJsonStreamToWifiTarget({
               target,
               payloads,
-              interPayloadDelayMs: 2,
+              interPayloadDelayMs:
+                normalizedMode === 'play'
+                  ? resolvePositiveInteger(
+                      compiledScenario.frameMs,
+                      LED_FRAME_MS,
+                    )
+                  : 2,
             });
             return {
               portPath: target.id,
@@ -5060,6 +5066,30 @@ ipcMain.handle(
               [channelId]: Array.isArray(row.frames?.[0]?.[channelId])
                 ? row.frames[0][channelId].length
                 : 0,
+            }),
+            {},
+          ),
+          sampleFrameNonBlackCounts: MCU_CHANNEL_IDS.reduce(
+            (accumulator, channelId) => {
+              const channelColors = Array.isArray(row.frames?.[0]?.[channelId])
+                ? row.frames[0][channelId]
+                : [];
+              return {
+                ...accumulator,
+                [channelId]: channelColors.filter(
+                  (colorToken) =>
+                    normalizeHexColorToken(colorToken, '000000') !== '000000',
+                ).length,
+              };
+            },
+            {},
+          ),
+          sampleFrameColorPreview: MCU_CHANNEL_IDS.reduce(
+            (accumulator, channelId) => ({
+              ...accumulator,
+              [channelId]: Array.isArray(row.frames?.[0]?.[channelId])
+                ? row.frames[0][channelId].slice(0, 10)
+                : [],
             }),
             {},
           ),

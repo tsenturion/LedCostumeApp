@@ -13,7 +13,7 @@ static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
-static const char* FIRMWARE_BUILD = "wifi-http-json-v1.10";
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.11";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
@@ -535,7 +535,8 @@ void handleFrame(JsonDocument& doc) {
     return;
   }
 
-  applyFrameDelayIfNeeded();
+  // Для HTTP-потока темп кадра задается на стороне приложения,
+  // чтобы не держать запрос открытым лишнее время на ESP8266.
   applyFrameChannels(channels);
   showLedsStable();
   lastFrameAppliedAt = millis();
