@@ -13,7 +13,7 @@ static const char* WIFI_SSID = "YOUR_WIFI_SSID";
 static const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 static const char* DEVICE_ID = "wemos-led-01";
 static const uint16_t HTTP_PORT = 80;
-static const char* FIRMWARE_BUILD = "wifi-http-json-v1.12";
+static const char* FIRMWARE_BUILD = "wifi-http-json-v1.13";
 
 static const uint32_t SERIAL_BAUD_RATE = 115200;
 static const uint8_t CHANNEL_COUNT = 5;
@@ -166,6 +166,17 @@ void showLedsStable() {
   // Поведение совпадает с self-test: один show на кадр.
   FastLED.show();
   delay(0);
+}
+
+void clearAllLedsReliable(uint8_t passes = 3, uint8_t pauseMs = 2) {
+  const uint8_t safePasses = passes < 1 ? 1 : passes;
+  for (uint8_t passIndex = 0; passIndex < safePasses; passIndex++) {
+    setAllLedsColor(CRGB::Black);
+    showLedsStable();
+    if (pauseMs > 0) {
+      delay(pauseMs);
+    }
+  }
 }
 
 void prepareLedPinsSafeState() {
@@ -551,8 +562,7 @@ void handleFrame(JsonDocument& doc) {
 void handleEnd() {
   streamPlayMode = false;
   streamFrameMs = DEFAULT_FRAME_MS;
-  setAllLedsColor(CRGB::Black);
-  showLedsStable();
+  clearAllLedsReliable(4, 3);
   sendJsonResponse(true, "end", "Поток завершен", 200);
 }
 
@@ -610,8 +620,7 @@ void handleFullScenario(JsonDocument& doc) {
 
   streamPlayMode = false;
   streamFrameMs = DEFAULT_FRAME_MS;
-  setAllLedsColor(CRGB::Black);
-  showLedsStable();
+  clearAllLedsReliable(4, 3);
   sendJsonResponse(true, "scenario", "Сценарий применен", 200);
 }
 
