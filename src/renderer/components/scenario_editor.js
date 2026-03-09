@@ -45,31 +45,71 @@ const normalizeRow = (row) => ({
       : [createPattern()],
 });
 
+const buildPathKeys = (rawPath) => {
+  if (!hasPath(rawPath)) {
+    return [];
+  }
+
+  const parts = normalizePath(rawPath).split('/').filter(Boolean);
+  if (parts.length === 0) {
+    return [];
+  }
+
+  const keys = new Set();
+  keys.add(parts.join('/'));
+  keys.add(parts[parts.length - 1]);
+  if (parts.length >= 2) {
+    keys.add(parts.slice(-2).join('/'));
+  }
+  if (parts.length >= 3) {
+    keys.add(parts.slice(-3).join('/'));
+  }
+
+  return Array.from(keys);
+};
+
+const isSameAssetPath = (leftPath, rightPath) => {
+  const leftKeys = buildPathKeys(leftPath);
+  const rightKeys = buildPathKeys(rightPath);
+  if (leftKeys.length === 0 || rightKeys.length === 0) {
+    return false;
+  }
+
+  const rightKeySet = new Set(rightKeys);
+  return leftKeys.some((key) => rightKeySet.has(key));
+};
+
 const resolveCatalogPath = (rawPath, entries) => {
   if (!hasPath(rawPath)) {
     return '';
   }
 
   const matchedEntry = entries.find(
-    (entry) => normalizePath(entry.filePath) === normalizePath(rawPath),
+    (entry) =>
+      isSameAssetPath(entry.filePath, rawPath) ||
+      isSameAssetPath(entry.filename, rawPath),
   );
 
   return matchedEntry ? matchedEntry.filePath : rawPath;
 };
 
-const getCompatiblePatterns = (costumePath, patterns) => {
+const getCompatiblePatterns = (costumePath, patterns, costumes) => {
   if (!hasPath(costumePath)) {
     return [];
   }
 
+  const resolvedCostumePath = resolveCatalogPath(costumePath, costumes);
+
   return patterns.filter((patternEntry) => {
-    if (!hasPath(patternEntry.costumeFilename)) {
-      return true;
+    const patternCostumePath = resolveCatalogPath(
+      patternEntry.costumeFilename,
+      costumes,
+    );
+    if (!hasPath(patternCostumePath)) {
+      return false;
     }
 
-    return (
-      normalizePath(patternEntry.costumeFilename) === normalizePath(costumePath)
-    );
+    return isSameAssetPath(patternCostumePath, resolvedCostumePath);
   });
 };
 
@@ -173,25 +213,29 @@ function ScenarioEditor({ scenario, changeScenario, finder }) {
 
   const handleCostumeChange = (rowId, costumePath) => {
     updateRow(rowId, (current) => {
-      const allowedPatterns = getCompatiblePatterns(
+      const normalizedCostumePath = resolveCatalogPath(
         costumePath,
+        finder.costumes,
+      );
+      const allowedPatterns = getCompatiblePatterns(
+        normalizedCostumePath,
         finder.patterns,
+        finder.costumes,
       );
-      const allowedPatternSet = new Set(
-        allowedPatterns.map((patternEntry) =>
-          normalizePath(patternEntry.filePath),
-        ),
-      );
+      const isAllowedPatternPath = (patternPath) =>
+        allowedPatterns.some((patternEntry) =>
+          isSameAssetPath(patternEntry.filePath, patternPath),
+        );
 
       return {
         ...current,
-        costume: costumePath,
+        costume: normalizedCostumePath,
         patterns: current.patterns.map((pattern) => {
           if (!hasPath(pattern.name)) {
             return pattern;
           }
 
-          if (allowedPatternSet.has(normalizePath(pattern.name))) {
+          if (isAllowedPatternPath(pattern.name)) {
             return pattern;
           }
 
@@ -199,6 +243,21 @@ function ScenarioEditor({ scenario, changeScenario, finder }) {
         }),
       };
     });
+  };
+
+  const resolvePatternValue = (patternPath, compatiblePatterns) => {
+    if (!hasPath(patternPath)) {
+      return '';
+    }
+
+    const matchedPattern = compatiblePatterns.find((entry) =>
+      isSameAssetPath(entry.filePath, patternPath),
+    );
+    if (matchedPattern) {
+      return matchedPattern.filePath;
+    }
+
+    return resolveCatalogPath(patternPath, finder.patterns);
   };
 
   return (
@@ -213,6 +272,7 @@ function ScenarioEditor({ scenario, changeScenario, finder }) {
           const compatiblePatterns = getCompatiblePatterns(
             resolvedCostume,
             finder.patterns,
+            finder.costumes,
           );
 
           return (
@@ -267,10 +327,8 @@ function ScenarioEditor({ scenario, changeScenario, finder }) {
                         </option>
                       ))}
                       {hasPath(resolvedCostume) &&
-                        !finder.costumes.some(
-                          (option) =>
-                            normalizePath(option.filePath) ===
-                            normalizePath(resolvedCostume),
+                        !finder.costumes.some((option) =>
+                          isSameAssetPath(option.filePath, resolvedCostume),
                         ) && (
                           <option value={resolvedCostume}>
                             {resolvedCostume}
@@ -281,14 +339,16 @@ function ScenarioEditor({ scenario, changeScenario, finder }) {
 
                   <Stack spacing={1.5}>
                     {row.patterns.map((pattern, patternIndex) => {
-                      const resolvedPattern = resolveCatalogPath(
+                      const resolvedPattern = resolvePatternValue(
                         pattern.name,
-                        finder.patterns,
+                        compatiblePatterns,
                       );
                       const isPatternPresent = compatiblePatterns.some(
                         (patternEntry) =>
-                          normalizePath(patternEntry.filePath) ===
-                          normalizePath(resolvedPattern),
+                          isSameAssetPath(
+                            patternEntry.filePath,
+                            resolvedPattern,
+                          ),
                       );
 
                       return (
