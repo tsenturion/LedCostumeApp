@@ -1971,6 +1971,237 @@ const transmitJsonStreamToWifiTarget = async ({
   };
 };
 
+const extractWifiPayloadType = (payloadText: string) => {
+  if (!isValidPath(payloadText)) {
+    return '';
+  }
+
+  try {
+    const parsedPayload = JSON.parse(payloadText);
+    return String(parsedPayload?.type || '')
+      .trim()
+      .toLowerCase();
+  } catch (_parseError) {
+    return '';
+  }
+};
+
+const transmitSynchronizedPlayStreamToWifiTargets = async ({
+  plans,
+  frameMs,
+}: {
+  plans: Array<{
+    target: McuWifiTarget;
+    payloads: string[];
+  }>;
+  frameMs: number;
+}): Promise<Map<string, McuTransferResult>> => {
+  const targetStates = new Map<
+    string,
+    {
+      success: boolean;
+      totalSentBytes: number;
+      totalRxBytes: number;
+      successfulMessages: number;
+      failedIndex: number;
+      statusCode: number;
+      error: string;
+      lastResponse: string;
+    }
+  >();
+
+  plans.forEach((plan) => {
+    targetStates.set(plan.target.id, {
+      success: true,
+      totalSentBytes: 0,
+      totalRxBytes: 0,
+      successfulMessages: 0,
+      failedIndex: -1,
+      statusCode: 200,
+      error: '',
+      lastResponse: '',
+    });
+  });
+
+  const maxPayloadCount = plans.reduce(
+    (maxCount, plan) => Math.max(maxCount, plan.payloads.length),
+    0,
+  );
+  const safeFrameMs = resolvePositiveInteger(frameMs, LED_FRAME_MS, 1);
+
+  writeMcuLog('mcu.wifi.tx.sync.request', {
+    frameMs: safeFrameMs,
+    targets: plans.map((plan) => ({
+      targetId: plan.target.id,
+      payloadCount: Array.isArray(plan.payloads) ? plan.payloads.length : 0,
+      payloadBytes: (Array.isArray(plan.payloads) ? plan.payloads : []).reduce(
+        (sumBytes, payloadText) =>
+          sumBytes + Buffer.byteLength(payloadText || '', 'utf8'),
+        0,
+      ),
+      timeoutMs: plan.target.timeoutMs,
+    })),
+  });
+
+  let frameTick = 0;
+  const streamStartedAt = Date.now();
+  const payloadIndexes = Array.from(
+    { length: maxPayloadCount },
+    (_unused, payloadIndex) => payloadIndex,
+  );
+  await mapSequential(payloadIndexes, async (payloadIndex) => {
+    const activeBatchPlans = plans.filter((plan) => {
+      const targetState = targetStates.get(plan.target.id);
+      return (
+        Boolean(targetState?.success) &&
+        Array.isArray(plan.payloads) &&
+        payloadIndex < plan.payloads.length
+      );
+    });
+    if (!activeBatchPlans.length) {
+      return;
+    }
+
+    const batchResults = await Promise.all(
+      activeBatchPlans.map(async (plan) => {
+        const payloadText = String(plan.payloads[payloadIndex] || '');
+        const transferResult = await transmitPayloadToWifiTarget({
+          target: plan.target,
+          payloadText,
+        });
+        return {
+          targetId: plan.target.id,
+          payloadText,
+          transferResult,
+        };
+      }),
+    );
+
+    batchResults.forEach((batchEntry) => {
+      const targetState = targetStates.get(batchEntry.targetId);
+      if (!targetState) {
+        return;
+      }
+
+      const responseText = String(batchEntry.transferResult.response || '');
+      const sentBytes = Number(
+        batchEntry.transferResult.bytesWritten ||
+          Buffer.byteLength(batchEntry.payloadText, 'utf8'),
+      );
+      const rxBytes = Number(
+        batchEntry.transferResult.bytesRead ||
+          Buffer.byteLength(responseText, 'utf8'),
+      );
+
+      targetState.totalSentBytes += sentBytes;
+      targetState.totalRxBytes += rxBytes;
+
+      if (batchEntry.transferResult.success) {
+        targetState.successfulMessages += 1;
+        if (isValidPath(responseText)) {
+          targetState.lastResponse = responseText;
+        }
+        return;
+      }
+
+      if (targetState.success) {
+        targetState.success = false;
+        targetState.failedIndex = payloadIndex;
+        targetState.statusCode = Number(
+          batchEntry.transferResult.statusCode || 0,
+        );
+        targetState.error =
+          batchEntry.transferResult.error ||
+          'Не удалось синхронно отправить поток кадров по Wi-Fi';
+        if (isValidPath(responseText)) {
+          targetState.lastResponse = responseText;
+        }
+      }
+    });
+
+    const samplePayloadType = extractWifiPayloadType(
+      activeBatchPlans[0].payloads[payloadIndex] || '',
+    );
+    if (samplePayloadType === 'frame') {
+      frameTick += 1;
+      const nextFrameAt = streamStartedAt + frameTick * safeFrameMs;
+      const waitMs = nextFrameAt - Date.now();
+      if (waitMs > 0) {
+        await sleepMs(waitMs);
+      }
+    }
+  });
+
+  const resultByTarget = new Map<string, McuTransferResult>();
+  plans.forEach((plan) => {
+    const targetState = targetStates.get(plan.target.id);
+    if (!targetState) {
+      resultByTarget.set(plan.target.id, {
+        success: false,
+        error: 'Не удалось получить состояние передачи для Wi-Fi узла',
+      });
+      return;
+    }
+
+    if (targetState.success) {
+      resultByTarget.set(plan.target.id, {
+        success: true,
+        statusCode: 200,
+        response: targetState.lastResponse,
+        bytesWritten: targetState.totalSentBytes,
+        bytesRead: targetState.totalRxBytes,
+      });
+      return;
+    }
+
+    resultByTarget.set(plan.target.id, {
+      success: false,
+      error: targetState.error,
+      statusCode: targetState.statusCode,
+      response: targetState.lastResponse,
+      bytesWritten: targetState.totalSentBytes,
+      bytesRead: targetState.totalRxBytes,
+    });
+  });
+
+  const failedTargets = plans
+    .map((plan) => ({
+      targetId: plan.target.id,
+      state: targetStates.get(plan.target.id),
+    }))
+    .filter((entry) => !entry.state?.success)
+    .map((entry) => ({
+      targetId: entry.targetId,
+      failedIndex: entry.state?.failedIndex ?? -1,
+      statusCode: entry.state?.statusCode ?? 0,
+      error: entry.state?.error || '',
+    }));
+
+  writeMcuLog(
+    'mcu.wifi.tx.sync.result',
+    {
+      frameMs: safeFrameMs,
+      payloadCount: maxPayloadCount,
+      targets: plans.map((plan) => {
+        const targetState = targetStates.get(plan.target.id);
+        return {
+          targetId: plan.target.id,
+          success: Boolean(targetState?.success),
+          successfulMessages: targetState?.successfulMessages || 0,
+          sentBytes: targetState?.totalSentBytes || 0,
+          rxBytes: targetState?.totalRxBytes || 0,
+          failedIndex: targetState?.failedIndex ?? -1,
+          error: targetState?.error || '',
+        };
+      }),
+      failedTargets,
+    },
+    failedTargets.length > 0 ? 'warn' : 'info',
+  );
+
+  return resultByTarget;
+};
+
 const normalizeFirmwareCStrValue = (rawValue: unknown, fallbackValue = '') => {
   return String(rawValue ?? fallbackValue)
     .replace(/\\/g, '\\\\')
@@ -4724,54 +4955,104 @@ ipcMain.handle(
             status: getMcuStatus(),
           };
         }
+        const invalidWifiResults: {
+          portPath: string;
+          transferResult: McuTransferResult;
+          rowId: string;
+          payloadBytesEstimate: number;
+        }[] = [];
+        const validWifiPlans: Array<{
+          target: McuWifiTarget;
+          rowId: string;
+          payloads: string[];
+          payloadBytesEstimate: number;
+        }> = [];
 
-        transmissionResults = await Promise.all(
-          targetWifiNodes.map(async (target, targetIndex) => {
-            const targetRow = pickCompiledRowForTarget({
-              rows: compiledRows,
-              targetIndex,
-              targetsCount: targetWifiNodes.length,
-            });
-            if (!targetRow) {
-              return {
-                portPath: target.id,
-                rowId: '',
-                payloadBytesEstimate: 0,
-                transferResult: {
-                  success: false,
-                  error: 'Не удалось подобрать строку сценария для Wi-Fi узла',
-                },
-              };
-            }
-            const payloads = buildWifiFrameStreamPayloads({
-              compiledRow: targetRow,
-              mode: normalizedMode,
-              protocolMode,
-              brightnessPercent: ledBrightnessPercent,
-            });
-            const transferResult = await transmitJsonStreamToWifiTarget({
-              target,
-              payloads,
-              interPayloadDelayMs:
-                normalizedMode === 'play'
-                  ? resolvePositiveInteger(
-                      compiledScenario.frameMs,
-                      LED_FRAME_MS,
-                    )
-                  : 2,
-            });
-            return {
+        targetWifiNodes.forEach((target, targetIndex) => {
+          const targetRow = pickCompiledRowForTarget({
+            rows: compiledRows,
+            targetIndex,
+            targetsCount: targetWifiNodes.length,
+          });
+          if (!targetRow) {
+            invalidWifiResults.push({
               portPath: target.id,
-              rowId: targetRow.rowId,
-              payloadBytesEstimate: payloads.reduce(
-                (sumBytes, payloadText) =>
-                  sumBytes + Buffer.byteLength(payloadText, 'utf8'),
-                0,
+              rowId: '',
+              payloadBytesEstimate: 0,
+              transferResult: {
+                success: false,
+                error: 'Не удалось подобрать строку сценария для Wi-Fi узла',
+              },
+            });
+            return;
+          }
+
+          const payloads = buildWifiFrameStreamPayloads({
+            compiledRow: targetRow,
+            mode: normalizedMode,
+            protocolMode,
+            brightnessPercent: ledBrightnessPercent,
+          });
+          validWifiPlans.push({
+            target,
+            rowId: targetRow.rowId,
+            payloads,
+            payloadBytesEstimate: payloads.reduce(
+              (sumBytes, payloadText) =>
+                sumBytes + Buffer.byteLength(payloadText, 'utf8'),
+              0,
+            ),
+          });
+        });
+
+        let streamedWifiResults: {
+          portPath: string;
+          transferResult: McuTransferResult;
+          rowId: string;
+          payloadBytesEstimate: number;
+        }[] = [];
+
+        if (normalizedMode === 'play' && validWifiPlans.length > 0) {
+          const syncedTransferResults =
+            await transmitSynchronizedPlayStreamToWifiTargets({
+              plans: validWifiPlans.map((plan) => ({
+                target: plan.target,
+                payloads: plan.payloads,
+              })),
+              frameMs: resolvePositiveInteger(
+                compiledScenario.frameMs,
+                LED_FRAME_MS,
               ),
-              transferResult,
-            };
-          }),
-        );
+            });
+
+          streamedWifiResults = validWifiPlans.map((plan) => ({
+            portPath: plan.target.id,
+            rowId: plan.rowId,
+            payloadBytesEstimate: plan.payloadBytesEstimate,
+            transferResult: syncedTransferResults.get(plan.target.id) || {
+              success: false,
+              error: 'Не удалось синхронно отправить поток кадров по Wi-Fi',
+            },
+          }));
+        } else {
+          streamedWifiResults = await Promise.all(
+            validWifiPlans.map(async (plan) => {
+              const transferResult = await transmitJsonStreamToWifiTarget({
+                target: plan.target,
+                payloads: plan.payloads,
+                interPayloadDelayMs: 2,
+              });
+              return {
+                portPath: plan.target.id,
+                rowId: plan.rowId,
+                payloadBytesEstimate: plan.payloadBytesEstimate,
+                transferResult,
+              };
+            }),
+          );
+        }
+
+        transmissionResults = [...invalidWifiResults, ...streamedWifiResults];
       } else {
         const targetPorts = Array.from(
           new Set(
