@@ -402,6 +402,12 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
         return;
       }
 
+      if (mode === 'play') {
+        // Для режима "на костюмах" параллельно запускаем экранный playback,
+        // чтобы музыка и визуал шли так же, как при "на экране".
+        playScenarioScreen().catch(() => null);
+      }
+
       const result = await mcu.sendScenario({
         scenarioData: scenarioFile.data,
         mode,
@@ -467,6 +473,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
       settingsApi.settings.mcu.boardProfile,
       settingsApi.settings.mcu.ledPinMap,
       settingsApi.settings.mcu.wifi,
+      playScenarioScreen,
       toast,
     ],
   );
