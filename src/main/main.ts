@@ -106,6 +106,7 @@ const MCU_DRIVER_LOG_FILE_PATH = pathlib.join(
 );
 const MCU_STATE_FILE_PATH = pathlib.join(APP_DATA_DIRS.logs, 'mcu_state.json');
 const MCU_LOG_ROTATE_BYTES = 8 * 1024 * 1024;
+const MCU_SEND_ABORT_ERROR_CODE = 'mcu-send-aborted';
 const CH340_DRIVER_EXECUTABLE_PATH = pathlib.resolve(
   'tools/drivers/ch340/CH341SER.EXE',
 );
@@ -200,6 +201,43 @@ const mcuRuntimeMetrics = {
   rxBytes: 0,
   lastError: '',
   lastEventAt: '',
+};
+const mcuSendControl = {
+  activeJobId: 0,
+  cancelRequested: false,
+  cancelReason: '',
+};
+
+const startMcuSendJob = () => {
+  mcuSendControl.activeJobId += 1;
+  mcuSendControl.cancelRequested = false;
+  mcuSendControl.cancelReason = '';
+  return mcuSendControl.activeJobId;
+};
+
+const requestMcuSendCancel = (reason = 'cancel-requested') => {
+  mcuSendControl.cancelRequested = true;
+  mcuSendControl.cancelReason = reason;
+};
+
+const isMcuSendJobAborted = (jobId: number) => {
+  return mcuSendControl.cancelRequested || mcuSendControl.activeJobId !== jobId;
+};
+
+const throwIfMcuSendJobAborted = (jobId: number) => {
+  if (!isMcuSendJobAborted(jobId)) {
+    return;
+  }
+
+  const abortError = new Error(MCU_SEND_ABORT_ERROR_CODE);
+  (abortError as any).code = MCU_SEND_ABORT_ERROR_CODE;
+  (abortError as any).details = {
+    jobId,
+    activeJobId: mcuSendControl.activeJobId,
+    cancelRequested: mcuSendControl.cancelRequested,
+    cancelReason: mcuSendControl.cancelReason,
+  };
+  throw abortError;
 };
 
 const ensureDirectory = (directoryPath: string) => {
@@ -1822,11 +1860,17 @@ const transmitJsonStreamToWifiTarget = async ({
   target,
   payloads,
   interPayloadDelayMs = 0,
+  sendJobId,
 }: {
   target: McuWifiTarget;
   payloads: string[];
   interPayloadDelayMs?: number;
+  sendJobId?: number;
 }): Promise<McuTransferResult> => {
+  if (Number.isFinite(sendJobId)) {
+    throwIfMcuSendJobAborted(Number(sendJobId));
+  }
+
   writeMcuLog('mcu.wifi.tx.stream.request', {
     targetId: target.id,
     sendUrl: target.sendUrl,
@@ -1853,6 +1897,9 @@ const transmitJsonStreamToWifiTarget = async ({
   const payloadResults = await mapSequential(
     payloads,
     async (payloadText, i) => {
+      if (Number.isFinite(sendJobId)) {
+        throwIfMcuSendJobAborted(Number(sendJobId));
+      }
       const response = await runHttpRequest({
         url: target.sendUrl,
         method: 'POST',
@@ -1866,6 +1913,9 @@ const transmitJsonStreamToWifiTarget = async ({
         Number(response.statusCode || 0) < 300;
 
       if (interPayloadDelayMs > 0 && i < payloads.length - 1 && isSuccess) {
+        if (Number.isFinite(sendJobId)) {
+          throwIfMcuSendJobAborted(Number(sendJobId));
+        }
         await sleepMs(interPayloadDelayMs);
       }
 
@@ -1989,13 +2039,17 @@ const extractWifiPayloadType = (payloadText: string) => {
 const transmitSynchronizedPlayStreamToWifiTargets = async ({
   plans,
   frameMs,
+  sendJobId,
 }: {
   plans: Array<{
     target: McuWifiTarget;
     payloads: string[];
   }>;
   frameMs: number;
+  sendJobId: number;
 }): Promise<Map<string, McuTransferResult>> => {
+  throwIfMcuSendJobAborted(sendJobId);
+
   const targetStates = new Map<
     string,
     {
@@ -2050,6 +2104,8 @@ const transmitSynchronizedPlayStreamToWifiTargets = async ({
     (_unused, payloadIndex) => payloadIndex,
   );
   await mapSequential(payloadIndexes, async (payloadIndex) => {
+    throwIfMcuSendJobAborted(sendJobId);
+
     const activeBatchPlans = plans.filter((plan) => {
       const targetState = targetStates.get(plan.target.id);
       return (
@@ -2064,6 +2120,7 @@ const transmitSynchronizedPlayStreamToWifiTargets = async ({
 
     const batchResults = await Promise.all(
       activeBatchPlans.map(async (plan) => {
+        throwIfMcuSendJobAborted(sendJobId);
         const payloadText = String(plan.payloads[payloadIndex] || '');
         const transferResult = await transmitPayloadToWifiTarget({
           target: plan.target,
@@ -2127,6 +2184,7 @@ const transmitSynchronizedPlayStreamToWifiTargets = async ({
       const nextFrameAt = streamStartedAt + frameTick * safeFrameMs;
       const waitMs = nextFrameAt - Date.now();
       if (waitMs > 0) {
+        throwIfMcuSendJobAborted(sendJobId);
         await sleepMs(waitMs);
       }
     }
@@ -4747,6 +4805,110 @@ const buildFrameStreamLinesByProtocol = ({
   });
 };
 
+const sendBlackoutToConnectedMcu = async ({
+  transport,
+  usbDispatchMode,
+}: {
+  transport: McuTransportMode;
+  usbDispatchMode: McuUsbDispatchMode;
+}) => {
+  const payloadText = JSON.stringify({
+    protocolVersion: 1,
+    protocolMode: MCU_PROTOCOL_JSON_FRAMES,
+    type: 'test-led',
+    color: '000000',
+    brightnessPercent: 100,
+  });
+
+  if (transport === MCU_TRANSPORT_WIFI) {
+    const targetWifiNodes =
+      mcuConnectionState.wifiTargets.length > 0
+        ? mcuConnectionState.wifiTargets
+        : buildWifiTargets(mcuConnectionState.wifi);
+    if (!targetWifiNodes.length) {
+      return {
+        sentPorts: [] as string[],
+        failedPorts: [] as { portPath: string; error: string }[],
+      };
+    }
+
+    const wifiResults = await Promise.all(
+      targetWifiNodes.map(async (targetNode) => {
+        const transferResult = await transmitPayloadToWifiTarget({
+          target: targetNode,
+          payloadText,
+        });
+        return {
+          portPath: targetNode.id,
+          transferResult,
+        };
+      }),
+    );
+
+    return {
+      sentPorts: wifiResults
+        .filter((entry) => entry.transferResult.success)
+        .map((entry) => entry.portPath),
+      failedPorts: wifiResults
+        .filter((entry) => !entry.transferResult.success)
+        .map((entry) => ({
+          portPath: entry.portPath,
+          error: entry.transferResult.error || 'Не удалось отправить blackout',
+        })),
+    };
+  }
+
+  const targetPorts = Array.from(
+    new Set(
+      mcuConnectionState.connectedPorts.length > 0
+        ? mcuConnectionState.connectedPorts
+        : [mcuConnectionState.portPath].filter((portPath) =>
+            isValidPath(portPath),
+          ),
+    ),
+  );
+  if (!targetPorts.length) {
+    return {
+      sentPorts: [] as string[],
+      failedPorts: [] as { portPath: string; error: string }[],
+    };
+  }
+
+  const serialResults = await mapByUsbDispatchMode({
+    items: targetPorts,
+    dispatchMode: usbDispatchMode,
+    mapper: async (targetPortPath, targetIndex) => {
+      const transferResult = await transmitPayloadToSerialWindows({
+        portPath: targetPortPath,
+        baudRate: mcuConnectionState.baudRate,
+        payloadText,
+      });
+      if (
+        usbDispatchMode === MCU_USB_DISPATCH_SEQUENTIAL &&
+        targetIndex < targetPorts.length - 1
+      ) {
+        await sleepMs(60);
+      }
+      return {
+        portPath: targetPortPath,
+        transferResult,
+      };
+    },
+  });
+
+  return {
+    sentPorts: serialResults
+      .filter((entry) => entry.transferResult.success)
+      .map((entry) => entry.portPath),
+    failedPorts: serialResults
+      .filter((entry) => !entry.transferResult.success)
+      .map((entry) => ({
+        portPath: entry.portPath,
+        error: entry.transferResult.error || 'Не удалось отправить blackout',
+      })),
+  };
+};
+
 ipcMain.handle('mcu:disconnect', async () => {
   const previousStatus = getMcuStatus();
   mcuConnectionState.connected = false;
@@ -4767,9 +4929,78 @@ ipcMain.handle('mcu:disconnect', async () => {
   };
 });
 
+ipcMain.handle('mcu:stop-scenario', async () => {
+  const transport = normalizeMcuTransportMode(mcuConnectionState.transport);
+  const usbDispatchMode = normalizeMcuUsbDispatchMode(
+    mcuConnectionState.usbDispatchMode,
+  );
+  requestMcuSendCancel('stop-scenario');
+  mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+  writeMcuLog('mcu.stop.request', {
+    transport,
+    usbDispatchMode,
+    connected: mcuConnectionState.connected,
+    activeJobId: mcuSendControl.activeJobId,
+  });
+
+  if (!mcuConnectionState.connected) {
+    return {
+      success: true,
+      sentPorts: [],
+      failedPorts: [],
+      status: getMcuStatus(),
+    };
+  }
+
+  try {
+    const stopResult = await sendBlackoutToConnectedMcu({
+      transport,
+      usbDispatchMode,
+    });
+    const hasFailures = stopResult.failedPorts.length > 0;
+    writeMcuLog(
+      hasFailures ? 'mcu.stop.partial' : 'mcu.stop.success',
+      {
+        transport,
+        sentPorts: stopResult.sentPorts,
+        failedPorts: stopResult.failedPorts,
+      },
+      hasFailures ? 'warn' : 'info',
+    );
+
+    return {
+      success: !hasFailures,
+      sentPorts: stopResult.sentPorts,
+      failedPorts: stopResult.failedPorts,
+      status: getMcuStatus(),
+      error: hasFailures
+        ? 'Не все устройства подтвердили остановку'
+        : undefined,
+    };
+  } catch (error: any) {
+    const errorMessage = String(
+      error?.message || error || 'Не удалось остановить воспроизведение',
+    );
+    writeMcuLog(
+      'mcu.stop.error',
+      {
+        transport,
+        error: errorMessage,
+      },
+      'error',
+    );
+    return {
+      success: false,
+      error: errorMessage,
+      status: getMcuStatus(),
+    };
+  }
+});
+
 ipcMain.handle(
   'mcu:send-scenario',
   async (event, { scenarioData, mode, deviceConfig }) => {
+    const sendJobId = startMcuSendJob();
     const normalizedMode = isValidPath(mode) ? mode : 'upload';
     const requestedTransport = normalizeMcuTransportMode(
       deviceConfig?.transport || mcuConnectionState.transport,
@@ -4795,6 +5026,7 @@ ipcMain.handle(
     mcuRuntimeMetrics.sendAttempts += 1;
     mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
     writeMcuLog('mcu.send.request', {
+      sendJobId,
       mode: normalizedMode,
       transport: activeTransport,
       requestedProtocolMode,
@@ -4857,6 +5089,7 @@ ipcMain.handle(
     }
 
     try {
+      throwIfMcuSendJobAborted(sendJobId);
       ensureDataDirectories();
       ensureDirectory(APP_DATA_DIRS.deviceOutbox);
       const protocol = getProtocolByTransport(activeTransport);
@@ -5023,6 +5256,7 @@ ipcMain.handle(
                 compiledScenario.frameMs,
                 LED_FRAME_MS,
               ),
+              sendJobId,
             });
 
           streamedWifiResults = validWifiPlans.map((plan) => ({
@@ -5037,10 +5271,12 @@ ipcMain.handle(
         } else {
           streamedWifiResults = await Promise.all(
             validWifiPlans.map(async (plan) => {
+              throwIfMcuSendJobAborted(sendJobId);
               const transferResult = await transmitJsonStreamToWifiTarget({
                 target: plan.target,
                 payloads: plan.payloads,
                 interPayloadDelayMs: 2,
+                sendJobId,
               });
               return {
                 portPath: plan.target.id,
@@ -5089,6 +5325,7 @@ ipcMain.handle(
           items: targetPorts,
           dispatchMode: usbDispatchMode,
           mapper: async (targetPortPath, targetIndex) => {
+            throwIfMcuSendJobAborted(sendJobId);
             const targetRow = pickCompiledRowForTarget({
               rows: compiledRows,
               targetIndex,
@@ -5125,6 +5362,7 @@ ipcMain.handle(
               usbDispatchMode === MCU_USB_DISPATCH_SEQUENTIAL &&
               targetIndex < targetPorts.length - 1
             ) {
+              throwIfMcuSendJobAborted(sendJobId);
               await sleepMs(60);
             }
 
@@ -5469,6 +5707,31 @@ ipcMain.handle(
         status: getMcuStatus(),
       };
     } catch (error: any) {
+      if (
+        String(error?.code || '') === MCU_SEND_ABORT_ERROR_CODE ||
+        String(error?.message || '') === MCU_SEND_ABORT_ERROR_CODE
+      ) {
+        mcuRuntimeMetrics.lastEventAt = new Date().toISOString();
+        writeMcuLog(
+          'mcu.send.cancelled',
+          {
+            sendJobId,
+            mode: normalizedMode,
+            transport: activeTransport,
+            protocolMode,
+            cancelReason: mcuSendControl.cancelReason,
+          },
+          'warn',
+        );
+        return {
+          success: false,
+          cancelled: true,
+          error: 'Воспроизведение остановлено пользователем',
+          transport: activeTransport,
+          status: getMcuStatus(),
+        };
+      }
+
       const errorMessage = error?.message || 'Не удалось передать данные на МК';
       markMcuError(String(errorMessage));
       mcuRuntimeMetrics.sendFailed += 1;

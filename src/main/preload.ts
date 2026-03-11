@@ -72,6 +72,7 @@ const electronHandler = {
     return ipcRenderer.invoke('mcu:connect', payloadOrPortPath || {});
   },
   mcuDisconnect: () => ipcRenderer.invoke('mcu:disconnect'),
+  mcuStopScenario: () => ipcRenderer.invoke('mcu:stop-scenario'),
   mcuTestLink: (payload?: {
     portPath?: string;
     baudRate?: number;

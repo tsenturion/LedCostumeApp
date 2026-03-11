@@ -164,6 +164,22 @@ function useMcuConnection() {
     }
   }, []);
 
+  const stopScenario = useCallback(async () => {
+    if (typeof window.electron.mcuStopScenario !== 'function') {
+      return { success: false, error: 'MCU API unavailable' };
+    }
+
+    try {
+      const result = await window.electron.mcuStopScenario();
+      if (result?.status) {
+        setStatus((prev) => ({ ...prev, ...result.status }));
+      }
+      return result;
+    } finally {
+      setIsSending(false);
+    }
+  }, []);
+
   const sendScenario = useCallback(
     async ({ scenarioData, mode, deviceConfig } = {}) => {
       if (typeof window.electron.mcuSendScenario !== 'function') {
@@ -357,6 +373,7 @@ function useMcuConnection() {
     refreshPorts,
     connect,
     disconnect,
+    stopScenario,
     sendScenario,
     testLink,
     testLed,

@@ -424,6 +424,18 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
         },
       });
 
+      if (result?.cancelled) {
+        toast({
+          title: 'Передача остановлена',
+          description: String(
+            result?.error || 'Операция прервана пользователем',
+          ),
+          status: 'info',
+          duration: 1800,
+        });
+        return;
+      }
+
       if (!result?.success) {
         const errorDescription = hasPath(result?.deviceResponse)
           ? `${String(result?.error || 'Неизвестная ошибка')}\n${String(result.deviceResponse)}`
@@ -481,13 +493,40 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
   const stopScenarioPlayback = useCallback(async () => {
     reset();
 
-    if (!isMcuConnected || !mcu?.testLed) {
+    if (!isMcuConnected) {
       toast({
         title: 'Воспроизведение остановлено',
         description: 'Экран остановлен',
         status: 'info',
         duration: 1800,
       });
+      return;
+    }
+
+    if (mcu?.stopScenario) {
+      const stopResult = await mcu.stopScenario();
+      if (stopResult?.success) {
+        toast({
+          title: 'Воспроизведение остановлено',
+          description: 'Передача прервана, ленты выключены',
+          status: 'success',
+          duration: 1800,
+        });
+        return;
+      }
+
+      toast({
+        title: 'Остановка выполнена частично',
+        description: String(
+          stopResult?.error ||
+            'Не удалось подтвердить остановку на всех платах',
+        ),
+        status: 'warning',
+        duration: 2800,
+      });
+    }
+
+    if (!mcu?.testLed) {
       return;
     }
 
