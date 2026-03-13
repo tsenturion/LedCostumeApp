@@ -61,7 +61,7 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
   const audioElementRef = useRef(null);
   const objectUrlPoolRef = useRef([]);
   const toast = useToast();
-  const { currentTime, isPlaying, start, toggle, reset, seek } =
+  const { currentTime, isPlaying, start, toggle, pause, reset, seek } =
     useRafPlaybackClock();
 
   const scenarioOpened = useMemo(
@@ -491,7 +491,10 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
   );
 
   const stopScenarioPlayback = useCallback(async () => {
-    reset();
+    pause();
+    if (playbackDurationMs > 0) {
+      seek(0);
+    }
 
     if (!isMcuConnected) {
       toast({
@@ -564,7 +567,9 @@ function ScenarioPage({ finder, onScenarioDirtyChange, mcu, settingsApi }) {
   }, [
     isMcuConnected,
     mcu,
-    reset,
+    pause,
+    playbackDurationMs,
+    seek,
     settingsApi.settings.mcu.allowD0,
     settingsApi.settings.mcu.baudRate,
     settingsApi.settings.mcu.boardProfile,
