@@ -64,6 +64,7 @@ const toMsSafe = (value) => {
 
 const TIMELINE_MIN_WINDOW_MS = 200;
 const TIMELINE_MAX_WINDOW_MS = 30 * 60 * 1000;
+const SELECTED_LEDS_GROUP_ID = '__selected_leds_group__';
 
 const clampWindow = (start, end, minBound, maxBound) => {
   let nextStart = start;
@@ -197,7 +198,6 @@ function AudioTimeline({
     }
 
     const selectedSet = new Set(selectedLeds);
-    const unusedSelection = new Set(selectedLeds);
     const nextItems = [];
 
     items.clear();
@@ -211,8 +211,6 @@ function AudioTimeline({
       if (!isAllGroups && !intersects) {
         return;
       }
-
-      leds.forEach((ledId) => unusedSelection.delete(ledId));
 
       const group = {
         id: seq.id,
@@ -238,10 +236,10 @@ function AudioTimeline({
       });
     });
 
-    if (!isAllGroups && unusedSelection.size > 0 && selectedLeds.length > 0) {
+    if (selectedLeds.length > 0) {
       groups.add({
-        id: '?',
-        content: 'LEDS_GROUP',
+        id: SELECTED_LEDS_GROUP_ID,
+        content: `LEDS_GROUP (${selectedLeds.length})`,
         value: selectedLeds,
       });
     }
@@ -526,13 +524,15 @@ function AudioTimeline({
         const markerEndTime = markerStartTime + 1000;
         const newGroupId = genUID();
         const selectedLeds = Array.isArray(selection) ? selection : [];
+        const isSelectedLedsGroup =
+          String(props.group) === SELECTED_LEDS_GROUP_ID;
 
         const item = {
           id: genUID(),
           content: '',
           start: markerStartTime,
           end: markerEndTime,
-          group: props.group === '?' ? newGroupId : props.group,
+          group: isSelectedLedsGroup ? newGroupId : props.group,
           className: '#FFFFFF',
           style: `background-color: #FFFFFF; border-color: ${darkenColor('#FFFFFF')};`,
         };

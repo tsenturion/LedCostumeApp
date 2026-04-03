@@ -1,0 +1,318 @@
+{
+  "version": 2,
+  "template": {
+    "parts": [
+      {
+        "id": "head_front",
+        "label": "Голова",
+        "side": "front",
+        "sideTitle": "лицевая",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": -120,
+          "y": -175
+        },
+        "size": {
+          "width": 52,
+          "height": 52
+        },
+        "fill": "#FFD1DC"
+      },
+      {
+        "id": "body_front",
+        "label": "Туловище",
+        "side": "front",
+        "sideTitle": "лицевая",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": -120,
+          "y": -30
+        },
+        "size": {
+          "width": 112,
+          "height": 180
+        },
+        "fill": "#FFCCCC"
+      },
+      {
+        "id": "left_hand_front",
+        "label": "Левая рука",
+        "side": "front",
+        "sideTitle": "лицевая",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": -210,
+          "y": -22
+        },
+        "size": {
+          "width": 30,
+          "height": 165
+        },
+        "fill": "#FFEBCC"
+      },
+      {
+        "id": "right_hand_front",
+        "label": "Правая рука",
+        "side": "front",
+        "sideTitle": "лицевая",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": -30,
+          "y": -22
+        },
+        "size": {
+          "width": 30,
+          "height": 165
+        },
+        "fill": "#FFEBCC"
+      },
+      {
+        "id": "left_leg_front",
+        "label": "Левая нога",
+        "side": "front",
+        "sideTitle": "лицевая",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": -148,
+          "y": 175
+        },
+        "size": {
+          "width": 36,
+          "height": 170
+        },
+        "fill": "#CCEBFF"
+      },
+      {
+        "id": "right_leg_front",
+        "label": "Правая нога",
+        "side": "front",
+        "sideTitle": "лицевая",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": -92,
+          "y": 175
+        },
+        "size": {
+          "width": 36,
+          "height": 170
+        },
+        "fill": "#CCEBFF"
+      },
+      {
+        "id": "head_back",
+        "label": "Голова",
+        "side": "back",
+        "sideTitle": "задняя",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": 120,
+          "y": -175
+        },
+        "size": {
+          "width": 52,
+          "height": 52
+        },
+        "fill": "#FFD1DC"
+      },
+      {
+        "id": "body_back",
+        "label": "Туловище",
+        "side": "back",
+        "sideTitle": "задняя",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": 120,
+          "y": -30
+        },
+        "size": {
+          "width": 112,
+          "height": 180
+        },
+        "fill": "#FFCCCC"
+      },
+      {
+        "id": "left_hand_back",
+        "label": "Левая рука",
+        "side": "back",
+        "sideTitle": "задняя",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": 30,
+          "y": -22
+        },
+        "size": {
+          "width": 30,
+          "height": 165
+        },
+        "fill": "#FFEBCC"
+      },
+      {
+        "id": "right_hand_back",
+        "label": "Правая рука",
+        "side": "back",
+        "sideTitle": "задняя",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": 210,
+          "y": -22
+        },
+        "size": {
+          "width": 30,
+          "height": 165
+        },
+        "fill": "#FFEBCC"
+      },
+      {
+        "id": "left_leg_back",
+        "label": "Левая нога",
+        "side": "back",
+        "sideTitle": "задняя",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": 92,
+          "y": 175
+        },
+        "size": {
+          "width": 36,
+          "height": 170
+        },
+        "fill": "#CCEBFF"
+      },
+      {
+        "id": "right_leg_back",
+        "label": "Правая нога",
+        "side": "back",
+        "sideTitle": "задняя",
+        "enabled": true,
+        "shape": "rect",
+        "center": {
+          "x": 148,
+          "y": 175
+        },
+        "size": {
+          "width": 36,
+          "height": 170
+        },
+        "fill": "#CCEBFF"
+      }
+    ]
+  },
+  "parts": [
+    {
+      "name": "head_front",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "body_front",
+      "port_number": 1,
+      "leds_count": 5,
+      "leds_positions": [
+        {
+          "x": 18.666666666666686,
+          "y": 30
+        },
+        {
+          "x": 37.333333333333314,
+          "y": 60
+        },
+        {
+          "x": 56,
+          "y": 90
+        },
+        {
+          "x": 74.66666666666669,
+          "y": 120
+        },
+        {
+          "x": 93.33333333333337,
+          "y": 150
+        }
+      ],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "left_hand_front",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "right_hand_front",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "left_leg_front",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "right_leg_front",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "head_back",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "body_back",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "left_hand_back",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "right_hand_back",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "left_leg_back",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    },
+    {
+      "name": "right_leg_back",
+      "port_number": 1,
+      "leds_count": 0,
+      "leds_positions": [],
+      "led_color": "#FACC15"
+    }
+  ]
+}
