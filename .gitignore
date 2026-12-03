@@ -1,7 +1,6 @@
 # Logs
 logs
 *.log
-package-lock.json
 # Runtime data
 pids
 *.pid
@@ -26,12 +25,22 @@ out/
 .erb/dll/
 tools/drivers/ch340/
 
-# Проектные данные должны попадать в Git
-!data/
-!data/**
+# Данные, создаваемые при работе приложения
+/data/archives/
+/data/device_outbox/
+/data/firmware_profiles/
+/data/logs/
 
 .idea
 npm-debug.log.*
 *.css.d.ts
 *.sass.d.ts
 *.scss.d.ts
+
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+GEMINI.md
+/.github/copilot-instructions.md
+/.github/instructions/
+/.cursor/rules/

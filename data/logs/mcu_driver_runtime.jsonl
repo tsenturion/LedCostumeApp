@@ -1,4 +1,0 @@
-{"timestamp":"2026-04-03T15:56:56.788Z","level":"info","event":"driver.install.start","details":{"platform":"win32","skip":false,"driverPath":"C:\\Users\\user\\repos\\LedCostumeApp\\tools\\drivers\\ch340\\CH341SER.EXE"}}
-{"timestamp":"2026-04-03T15:56:56.790Z","level":"info","event":"driver.download.attempt","details":{"url":"https://cdn.sparkfun.com/assets/learn_tutorials/8/4/4/CH341SER.EXE","attemptIndex":1}}
-{"timestamp":"2026-04-03T15:56:58.409Z","level":"info","event":"driver.download.success","details":{"url":"https://cdn.sparkfun.com/assets/learn_tutorials/8/4/4/CH341SER.EXE","driverPath":"C:\\Users\\user\\repos\\LedCostumeApp\\tools\\drivers\\ch340\\CH341SER.EXE"}}
-{"timestamp":"2026-04-03T15:56:58.409Z","level":"info","event":"driver.install.completed","details":{"driverPath":"C:\\Users\\user\\repos\\LedCostumeApp\\tools\\drivers\\ch340\\CH341SER.EXE"}}

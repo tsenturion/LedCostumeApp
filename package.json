@@ -1,23 +1,21 @@
 {
-  "description": "A foundation for scalable desktop apps",
+  "description": "Редактор световых сценариев для LED-костюмов на ESP8266",
   "keywords": [
+    "led-costume",
+    "esp8266",
+    "ws2812b",
+    "wemos-d1-mini",
     "electron",
-    "boilerplate",
-    "react",
     "typescript",
-    "ts",
-    "sass",
-    "webpack",
-    "hot",
-    "reload"
+    "react"
   ],
-  "homepage": "https://github.com/electron-react-boilerplate/electron-react-boilerplate#readme",
+  "homepage": "https://github.com/tsenturion/LedCostumeApp#readme",
   "bugs": {
-    "url": "https://github.com/electron-react-boilerplate/electron-react-boilerplate/issues"
+    "url": "https://github.com/tsenturion/LedCostumeApp/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/electron-react-boilerplate/electron-react-boilerplate.git"
+    "url": "git+https://github.com/tsenturion/LedCostumeApp.git"
   },
   "license": "MIT",
   "author": {
